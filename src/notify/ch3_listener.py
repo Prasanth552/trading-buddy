@@ -92,10 +92,7 @@ _CH3_FLAG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", 
 
 
 def _ch3_is_enabled() -> bool:
-    try:
-        return open(_CH3_FLAG_FILE).read().strip() != "0"
-    except FileNotFoundError:
-        return True
+    return os.path.exists(_CH3_FLAG_FILE)
 
 
 # ---------------------------------------------------------------------------

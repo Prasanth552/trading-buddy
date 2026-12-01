@@ -94,10 +94,7 @@ _CH4_FLAG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", 
 
 
 def _ch4_is_enabled() -> bool:
-    try:
-        return open(_CH4_FLAG_FILE).read().strip() != "0"
-    except FileNotFoundError:
-        return True
+    return os.path.exists(_CH4_FLAG_FILE)
 
 
 # ---------------------------------------------------------------------------
@@ -483,7 +480,7 @@ def execute_signal(sig: ParsedSignal, *, filter_score: int | None = None) -> dic
 
     max_entry = sig.targets[0] if sig.targets else (sig.entry_high + 30 if sig.entry_high > 0 else 0)
     if max_entry > 0 and sig.entry_low > 0:
-        midpoint = sig.entry_low + (max_entry - sig.entry_low) * 0.5
+        midpoint = sig.entry_low + (max_entry - sig.entry_low) * 0.75
         if entry_price > midpoint:
             log.warning("ENTRY REJECTED: LTP %.2f > midpoint %.2f (trigger=%.0f T1=%.0f)", entry_price, midpoint, sig.entry_low, max_entry)
             _notify(f"⚠️ *[CH4] ENTRY REJECTED — too far past trigger*\nLTP ₹{entry_price:.2f} > mid {midpoint:.0f} (trigger {sig.entry_low:.0f}→T1 {max_entry:.0f})\n{trade_symbol}")
