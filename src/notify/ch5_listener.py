@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import threading
 import time as _time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -26,6 +27,8 @@ from src.utils.logging import get_logger
 log = get_logger("ch5_listener")
 
 _signal_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ch5-exec")
+_execute_lock = threading.Lock()
+_avoid_until: float = 0.0
 
 
 def _watchdog_ping():
@@ -361,6 +364,17 @@ def _todays_realised_pnl() -> float:
 # Execute signal
 # ---------------------------------------------------------------------------
 def execute_signal(sig: ParsedSignal, filter_score: int | None = None) -> dict[str, Any]:
+    trade_symbol = f"{sig.symbol} {int(sig.strike)} {sig.option_type}"
+    if not _execute_lock.acquire(timeout=0.5):
+        log.info("[CH5] execute_signal blocked by lock — %s", trade_symbol)
+        return {"placed": False, "reason": "Concurrent execution blocked"}
+    try:
+        return _execute_signal_locked(sig, trade_symbol, filter_score=filter_score)
+    finally:
+        _execute_lock.release()
+
+
+def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, filter_score: int | None = None) -> dict[str, Any]:
     t0 = _time.monotonic()
     from src.storage import db
     db.init_db()
@@ -374,7 +388,6 @@ def execute_signal(sig: ParsedSignal, filter_score: int | None = None) -> dict[s
         )
         return {"placed": False, "reason": "Daily loss limit [ch5]: " + str(ch_pnl)}
 
-    trade_symbol = f"{sig.symbol} {int(sig.strike)} {sig.option_type}"
     with db.get_conn() as conn:
         dup = conn.execute(
             "SELECT id FROM trades WHERE symbol = ? AND status = 'OPEN' LIMIT 1",
@@ -694,11 +707,13 @@ def _handle_followup(exit_price: float | None, original_sig: ParsedSignal | None
 # Position monitor (CH5 trades only)
 # ---------------------------------------------------------------------------
 async def _monitor_positions():
+    import random
     from src.storage import db
     fail_count = 0
     _wd_counter = 0
+    await asyncio.sleep(0.9)  # stagger vs CH3 (0.3) and CH4 (0.6)
     while True:
-        await asyncio.sleep(1)
+        await asyncio.sleep(1.0 + random.uniform(0, 0.3))
         _wd_counter += 1
         if _wd_counter >= 60:
             _watchdog_ping()
@@ -780,12 +795,25 @@ async def _monitor_positions():
                                     config.UPSTOX_SIMULATE_ORDERS = False
                                     try:
                                         _gtt_ok = _guc.modify_gtt_sl(_gtt_id, new_sl, qty)
+                                        if not _gtt_ok:
+                                            log.warning("[CH5] GTT modify rejected — cancel+re-place")
+                                            _guc.cancel_gtt(_gtt_id)
+                                            _new_gtt = _guc.place_gtt_sl(
+                                                instrument_token=trade["broker_key"],
+                                                quantity=qty,
+                                                trigger_price=new_sl,
+                                                product=config.UPSTOX_PRODUCT,
+                                            )
+                                            if _new_gtt:
+                                                with db.get_conn() as _gc:
+                                                    _gc.execute("UPDATE trades SET gtt_order_id=? WHERE id=?", (_new_gtt, tid))
+                                                log.info("[CH5] GTT SL re-placed: %s -> %.0f", _new_gtt, new_sl)
+                                            else:
+                                                log.error("[CH5] GTT re-place failed for trade %d", tid)
+                                        else:
+                                            log.info("[CH5] GTT SL modified: %s -> %.0f", _gtt_id, new_sl)
                                     finally:
                                         config.UPSTOX_SIMULATE_ORDERS = _old_s
-                                    if _gtt_ok:
-                                        log.info("[CH5] GTT SL modified: %s -> %.0f", _gtt_id, new_sl)
-                                    else:
-                                        log.error("[CH5] GTT SL modify FAILED: %s -> %.0f (API rejected)", _gtt_id, new_sl)
                                 except Exception as _ge:
                                     log.warning("[CH5] GTT SL modify failed: %s", _ge)
                             log.info("[CH5] TGT TRAIL %s: SL->%.0f TGT->%.0f remaining=%s",
@@ -936,6 +964,21 @@ async def start_listener() -> None:
             log.info("[CH5] Disabled — ignoring signal")
             return
 
+        global _avoid_until
+        _stripped = text.strip().upper()
+        if _stripped == "AVOID" or re.match(r'^AVOID\b', _stripped):
+            _avoid_until = _time.monotonic() + 600
+            log.info("[CH5] AVOID detected — suppressing signals for 10 min")
+            _notify("🚫 [CH5] AVOID received — skipping signals for 10 min")
+            return
+
+        if _time.monotonic() < _avoid_until:
+            _sig_check = parse_signal_ch5(text)
+            if _sig_check is not None:
+                log.info("[CH5] Signal SKIPPED (avoid window): %s %s %s", _sig_check.symbol, _sig_check.strike, _sig_check.option_type)
+                _notify(f"🚫 [CH5] Signal skipped (AVOID active)\n{_sig_check.symbol} {int(_sig_check.strike)} {_sig_check.option_type}")
+                return
+
         sig = parse_signal_ch5(text)
 
         if sig is not None:
@@ -1034,6 +1077,16 @@ async def start_listener() -> None:
                                 if not m.text or not m.text.strip():
                                     continue
                                 log.info("[CH5] Poll processing msg %d: %s", m.id, m.text[:120])
+                                _m_upper = m.text.strip().upper()
+                                if _m_upper == "AVOID" or re.match(r'^AVOID\b', _m_upper):
+                                    _avoid_until = _time.monotonic() + 600
+                                    log.info("[CH5] Poll: AVOID detected — suppressing 10 min")
+                                    continue
+                                if _time.monotonic() < _avoid_until:
+                                    _tmp_sig = parse_signal_ch5(m.text)
+                                    if _tmp_sig:
+                                        log.info("[CH5] Poll: signal SKIPPED (avoid window)")
+                                        continue
                                 sig = parse_signal_ch5(m.text)
                                 if sig:
                                     log.info("[CH5] POLL signal: %s %s %s trigger=%.2f",
