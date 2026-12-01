@@ -29,8 +29,8 @@ log = get_logger("ch3_listener")
 _signal_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ch3-exec")
 _execute_lock = threading.Lock()  # prevents duplicate orders from poll+handler race
 
-# "Avoid" suppression: when channel posts "Avoid", skip signals for 10 minutes
-_avoid_until: float = 0.0  # monotonic timestamp until which signals are suppressed
+# "Avoid" suppression: tracks specific symbols to skip (from reply-to "Avoid" messages)
+_avoid_symbols: set[str] = set()  # e.g. {"NIFTY 25700 CE"}
 
 
 def _watchdog_ping():
@@ -344,6 +344,13 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
 
     t0 = _time.monotonic()
     db.init_db()
+
+    # Check if this symbol was marked "Avoid" by a channel reply
+    if trade_symbol in _avoid_symbols:
+        _avoid_symbols.discard(trade_symbol)
+        log.info("[CH3] Signal SKIPPED (AVOID): %s", trade_symbol)
+        _notify(f"🚫 [CH3] Signal skipped (AVOID): {trade_symbol}")
+        return {"placed": False, "reason": f"Avoided: {trade_symbol}"}
 
     ch_pnl = _todays_realised_pnl()
     if ch_pnl <= -MAX_DAILY_LOSS_CH3:
@@ -974,22 +981,54 @@ async def start_listener() -> None:
             log.info("[CH3] Disabled — ignoring signal")
             return
 
-        # "Avoid" message detection
-        global _avoid_until
-        stripped = text.strip().upper()
-        if stripped == "AVOID" or re.match(r'^AVOID\b', stripped):
-            _avoid_until = _time.monotonic() + 600  # suppress for 10 minutes
-            log.info("[CH3] AVOID detected — suppressing signals for 10 min")
-            _notify("🚫 [CH3] AVOID received — skipping signals for 10 min")
-            return
+        # "Avoid" reply detection — when channel replies "Avoid" to a signal,
+        # close that specific trade if open, or mark it to skip
+        stripped_upper = text.strip().upper()
+        if stripped_upper == "AVOID" or re.match(r'^AVOID\b', stripped_upper):
+            replied_sig = None
+            if event.message.reply_to and event.message.reply_to.reply_to_msg_id:
+                try:
+                    orig_msg = await client.get_messages(event.chat_id, ids=event.message.reply_to.reply_to_msg_id)
+                    if orig_msg and orig_msg.text:
+                        replied_sig = parse_signal_ch3(orig_msg.text)
+                except Exception as exc:
+                    log.warning("[CH3] Could not fetch Avoid reply-to message: %s", exc)
 
-        # Check if currently in avoid window
-        if _time.monotonic() < _avoid_until:
-            sig_check = parse_signal_ch3(text)
-            if sig_check is not None:
-                log.info("[CH3] Signal SKIPPED (avoid window active): %s %s %s", sig_check.symbol, sig_check.strike, sig_check.option_type)
-                _notify(f"🚫 [CH3] Signal skipped (AVOID active)\n{sig_check.symbol} {int(sig_check.strike)} {sig_check.option_type}")
-                return
+            if replied_sig:
+                avoid_sym = f"{replied_sig.symbol} {int(replied_sig.strike)} {replied_sig.option_type}"
+                log.info("[CH3] AVOID for specific signal: %s", avoid_sym)
+                from src.storage import db
+                db.init_db()
+                with db.get_conn() as conn:
+                    open_trade = conn.execute(
+                        "SELECT id, broker_key FROM trades WHERE symbol = ? AND status = 'OPEN' AND channel = 'ch3' LIMIT 1",
+                        (avoid_sym,),
+                    ).fetchone()
+                if open_trade:
+                    log.info("[CH3] AVOID — closing open trade %d: %s", open_trade["id"], avoid_sym)
+                    from src.broker.upstox_data import UpstoxData
+                    try:
+                        ud = UpstoxData()
+                        ltp_data = ud._get("/v2/market-quote/ltp",
+                                           params={"instrument_key": open_trade["broker_key"]}).get("data", {})
+                        ltp = None
+                        for item in ltp_data.values():
+                            ltp = item.get("last_price")
+                            break
+                        if ltp:
+                            _close_trade_by_id(open_trade["id"], ltp, "channel_avoid")
+                            _notify(f"🚫 [CH3] AVOID — closed {avoid_sym} at {ltp:.0f}")
+                        else:
+                            log.warning("[CH3] AVOID — no LTP for %s, cannot close", avoid_sym)
+                    except Exception as exc:
+                        log.error("[CH3] AVOID close failed: %s", exc)
+                else:
+                    _avoid_symbols.add(avoid_sym)
+                    log.info("[CH3] AVOID — %s not open yet, added to skip set", avoid_sym)
+                    _notify(f"🚫 [CH3] AVOID noted — will skip {avoid_sym}")
+            else:
+                log.info("[CH3] AVOID message without reply-to signal, ignoring")
+            return
 
         # Try parsing as entry signal
         sig = parse_signal_ch3(text)
@@ -1109,19 +1148,21 @@ async def start_listener() -> None:
                                 if not m.text or not m.text.strip():
                                     continue
                                 log.info("[CH3] Poll processing msg %d: %s", m.id, m.text[:120])
-                                # Detect "Avoid" in polled messages too
+                                # Detect "Avoid" reply in polled messages
                                 _m_upper = m.text.strip().upper()
                                 if _m_upper == "AVOID" or re.match(r'^AVOID\b', _m_upper):
-                                    _avoid_until = _time.monotonic() + 600
-                                    log.info("[CH3] Poll: AVOID detected — suppressing 10 min")
-                                    _notify("🚫 [CH3] AVOID received (poll) — skipping signals for 10 min")
+                                    if m.reply_to and m.reply_to.reply_to_msg_id:
+                                        try:
+                                            _orig = await client.get_messages(entity, ids=m.reply_to.reply_to_msg_id)
+                                            if _orig and _orig.text:
+                                                _rsig = parse_signal_ch3(_orig.text)
+                                                if _rsig:
+                                                    _asym = f"{_rsig.symbol} {int(_rsig.strike)} {_rsig.option_type}"
+                                                    _avoid_symbols.add(_asym)
+                                                    log.info("[CH3] Poll: AVOID reply for %s", _asym)
+                                        except Exception:
+                                            pass
                                     continue
-                                # Skip signals during avoid window
-                                if _time.monotonic() < _avoid_until:
-                                    _tmp_sig = parse_signal_ch3(m.text)
-                                    if _tmp_sig:
-                                        log.info("[CH3] Poll: signal SKIPPED (avoid window): %s", m.text[:60])
-                                        continue
                                 sig = parse_signal_ch3(m.text)
                                 if sig:
                                     log.info("[CH3] POLL signal: %s %s %s trigger=%.2f",
