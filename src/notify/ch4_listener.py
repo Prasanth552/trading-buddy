@@ -386,18 +386,6 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
         _notify(f"🚫 [CH4] Signal skipped (AVOID): {trade_symbol}")
         return {"placed": False, "reason": f"Avoided: {trade_symbol}"}
 
-    # Prevent re-entry on recently closed symbol
-    with db.get_conn() as conn:
-        recent_close = conn.execute(
-            "SELECT id, status FROM trades WHERE symbol = ? AND channel = 'ch4' "
-            "AND status IN ('CLOSED', 'CLOSED_SL') AND ts >= datetime('now', '-5 minutes') "
-            "ORDER BY id DESC LIMIT 1",
-            (trade_symbol,),
-        ).fetchone()
-    if recent_close:
-        log.info("[CH4] Re-entry blocked — %s recently closed (id=%d)", trade_symbol, recent_close["id"])
-        return {"placed": False, "reason": f"Re-entry cooldown: {trade_symbol}"}
-
     ch_pnl = _todays_realised_pnl()
     if ch_pnl <= -MAX_DAILY_LOSS_CH4:
         log.warning("DAILY LOSS LIMIT [CH4]: P&L ₹%.0f (limit -₹%d). Skipping.", ch_pnl, MAX_DAILY_LOSS_CH4)
