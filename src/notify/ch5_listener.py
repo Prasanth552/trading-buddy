@@ -379,11 +379,26 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, filter_score: i
     from src.storage import db
     db.init_db()
 
+    if not _ch5_is_enabled():
+        log.info("[CH5] execute_signal: disabled — blocking trade %s", trade_symbol)
+        return {"placed": False, "reason": "CH5 disabled"}
+
     if trade_symbol in _avoid_symbols:
         _avoid_symbols.discard(trade_symbol)
         log.info("[CH5] Signal SKIPPED (AVOID): %s", trade_symbol)
         _notify(f"🚫 [CH5] Signal skipped (AVOID): {trade_symbol}")
         return {"placed": False, "reason": f"Avoided: {trade_symbol}"}
+
+    with db.get_conn() as conn:
+        recent_close = conn.execute(
+            "SELECT id, status FROM trades WHERE symbol = ? AND channel = 'ch5' "
+            "AND status IN ('CLOSED', 'CLOSED_SL') AND ts >= datetime('now', '-5 minutes') "
+            "ORDER BY id DESC LIMIT 1",
+            (trade_symbol,),
+        ).fetchone()
+    if recent_close:
+        log.info("[CH5] Re-entry blocked — %s recently closed (id=%d)", trade_symbol, recent_close["id"])
+        return {"placed": False, "reason": f"Re-entry cooldown: {trade_symbol}"}
 
     ch_pnl = _todays_realised_pnl()
     if ch_pnl <= -MAX_DAILY_LOSS_CH5:
@@ -1111,6 +1126,9 @@ async def start_listener() -> None:
                                 if not m.text or not m.text.strip():
                                     continue
                                 log.info("[CH5] Poll processing msg %d: %s", m.id, m.text[:120])
+                                if not _ch5_is_enabled():
+                                    log.info("[CH5] Poll: disabled — skipping")
+                                    continue
                                 _m_upper = m.text.strip().upper()
                                 if _m_upper == "AVOID" or re.match(r'^AVOID\b', _m_upper):
                                     if m.reply_to and m.reply_to.reply_to_msg_id:

@@ -345,12 +345,28 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
     t0 = _time.monotonic()
     db.init_db()
 
+    if not _ch3_is_enabled():
+        log.info("[CH3] execute_signal: disabled — blocking trade %s", trade_symbol)
+        return {"placed": False, "reason": "CH3 disabled"}
+
     # Check if this symbol was marked "Avoid" by a channel reply
     if trade_symbol in _avoid_symbols:
         _avoid_symbols.discard(trade_symbol)
         log.info("[CH3] Signal SKIPPED (AVOID): %s", trade_symbol)
         _notify(f"🚫 [CH3] Signal skipped (AVOID): {trade_symbol}")
         return {"placed": False, "reason": f"Avoided: {trade_symbol}"}
+
+    # Prevent re-entry on a symbol that was closed (SL/target) within last 5 min
+    with db.get_conn() as conn:
+        recent_close = conn.execute(
+            "SELECT id, status FROM trades WHERE symbol = ? AND channel = 'ch3' "
+            "AND status IN ('CLOSED', 'CLOSED_SL') AND ts >= datetime('now', '-5 minutes') "
+            "ORDER BY id DESC LIMIT 1",
+            (trade_symbol,),
+        ).fetchone()
+    if recent_close:
+        log.info("[CH3] Re-entry blocked — %s was recently closed (id=%d, %s)", trade_symbol, recent_close["id"], recent_close["status"])
+        return {"placed": False, "reason": f"Re-entry cooldown: {trade_symbol} closed recently"}
 
     ch_pnl = _todays_realised_pnl()
     if ch_pnl <= -MAX_DAILY_LOSS_CH3:
@@ -1148,6 +1164,10 @@ async def start_listener() -> None:
                                 if not m.text or not m.text.strip():
                                     continue
                                 log.info("[CH3] Poll processing msg %d: %s", m.id, m.text[:120])
+                                # Check enable flag in poll too
+                                if not _ch3_is_enabled():
+                                    log.info("[CH3] Poll: disabled — skipping")
+                                    continue
                                 # Detect "Avoid" reply in polled messages
                                 _m_upper = m.text.strip().upper()
                                 if _m_upper == "AVOID" or re.match(r'^AVOID\b', _m_upper):
