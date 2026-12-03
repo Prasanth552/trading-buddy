@@ -206,8 +206,9 @@ class UpstoxClient:
         trigger_price: float = 0,
         product: str = config.UPSTOX_PRODUCT,
         tag: str = "trading-buddy",
+        force_live: bool = False,
     ) -> dict[str, Any]:
-        """Place one order via the Upstox sandbox; returns the parsed response."""
+        """Place one order via Upstox; returns the parsed response."""
         body = {
             "quantity": quantity,
             "product": product,
@@ -222,10 +223,7 @@ class UpstoxClient:
             "tag": tag,
         }
         log.info("UPSTOX ORDER (pre-submit) %s %s x%d", transaction_type, instrument_token, quantity)
-        # Paper simulation: skip the sandbox HTTP call (whose token expires and
-        # breaks trading) and return a simulated fill. P&L still uses REAL premium
-        # prices from the data feed, so the whole hedge flow works token-free.
-        if getattr(config, "UPSTOX_SIMULATE_ORDERS", False):
+        if not force_live and getattr(config, "UPSTOX_SIMULATE_ORDERS", False):
             import time as _t
             oid = f"SIM-{int(_t.time()*1000)}"
             log.info("UPSTOX ORDER simulated ok id=%s", oid)

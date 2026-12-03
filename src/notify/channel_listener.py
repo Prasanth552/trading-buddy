@@ -1562,26 +1562,17 @@ def execute_signal(sig: ParsedSignal, *, channel: str = "ch1", max_lots: int | N
 
     try:
         is_live = channel in LIVE_CHANNELS
-        if getattr(config, "UPSTOX_SIMULATE_ORDERS", False) and not is_live:
-            order_id = f"SIM-CHANNEL-{int(_time.time()*1000)}"
-            log.info("CHANNEL SIGNAL simulated order id=%s", order_id)
-        else:
-            old_sim = getattr(config, "UPSTOX_SIMULATE_ORDERS", False)
-            if is_live:
-                config.UPSTOX_SIMULATE_ORDERS = False
-            try:
-                order_type = "MARKET" if channel in ("ch2", "ch3") else "SL"
-                result = uc.place_order(
-                    instrument_token=instrument_token,
-                    quantity=qty,
-                    transaction_type="BUY" if sig.action == "BUY" else "SELL",
-                    price=0,
-                    trigger_price=0 if order_type == "MARKET" else sig.trigger_price,
-                    order_type=order_type,
-                )
-                order_id = (result.get("order_ids") or ["?"])[0]
-            finally:
-                config.UPSTOX_SIMULATE_ORDERS = old_sim
+        order_type = "MARKET" if channel in ("ch2", "ch3") else "SL"
+        result = uc.place_order(
+            instrument_token=instrument_token,
+            quantity=qty,
+            transaction_type="BUY" if sig.action == "BUY" else "SELL",
+            price=0,
+            trigger_price=0 if order_type == "MARKET" else sig.trigger_price,
+            order_type=order_type,
+            force_live=is_live,
+        )
+        order_id = (result.get("order_ids") or ["?"])[0]
     except Exception as exc:  # noqa: BLE001
         return {"placed": False, "reason": f"Order failed: {exc}"}
 
@@ -1625,20 +1616,16 @@ def _close_trade_by_id(trade_id: int, exit_price: float, reason: str) -> None:
                 try:
                     from src.broker.upstox_client import UpstoxClient
                     _uc = UpstoxClient()
-                    old_sim = getattr(config, "UPSTOX_SIMULATE_ORDERS", False)
-                    config.UPSTOX_SIMULATE_ORDERS = False
-                    try:
-                        _uc.place_order(
-                            instrument_token=row["broker_key"],
-                            quantity=row["qty"],
-                            transaction_type="SELL",
-                            order_type="MARKET",
-                            price=0,
-                            trigger_price=0,
-                        )
-                        log.info("[LIVE-EXIT] Sell order placed for trade %d (%s)", trade_id, row["symbol"])
-                    finally:
-                        config.UPSTOX_SIMULATE_ORDERS = old_sim
+                    _uc.place_order(
+                        instrument_token=row["broker_key"],
+                        quantity=row["qty"],
+                        transaction_type="SELL",
+                        order_type="MARKET",
+                        price=0,
+                        trigger_price=0,
+                        force_live=True,
+                    )
+                    log.info("[LIVE-EXIT] Sell order placed for trade %d (%s)", trade_id, row["symbol"])
                 except Exception as sell_exc:
                     log.error("[LIVE-EXIT] Failed to place sell order for trade %d: %s", trade_id, sell_exc)
 
