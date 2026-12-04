@@ -32,6 +32,9 @@ _execute_lock = threading.Lock()  # prevents duplicate orders from poll+handler 
 # "Avoid" suppression: tracks specific symbols to skip (from reply-to "Avoid" messages)
 _avoid_symbols: set[str] = set()  # e.g. {"NIFTY 25700 CE"}
 
+# Deleted-signal detection: maps telegram msg_id -> trade_symbol for open trades
+_msg_id_to_symbol: dict[int, str] = {}
+
 
 def _watchdog_ping():
     """Ping the systemd watchdog (no-op if not running under systemd)."""
@@ -356,18 +359,6 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
         _notify(f"🚫 [CH3] Signal skipped (AVOID): {trade_symbol}")
         return {"placed": False, "reason": f"Avoided: {trade_symbol}"}
 
-    # Prevent re-entry on a symbol that was closed (SL/target) within last 5 min
-    with db.get_conn() as conn:
-        recent_close = conn.execute(
-            "SELECT id, status FROM trades WHERE symbol = ? AND channel = 'ch3' "
-            "AND status IN ('CLOSED', 'CLOSED_SL') AND ts >= datetime('now', '-5 minutes') "
-            "ORDER BY id DESC LIMIT 1",
-            (trade_symbol,),
-        ).fetchone()
-    if recent_close:
-        log.info("[CH3] Re-entry blocked — %s was recently closed (id=%d, %s)", trade_symbol, recent_close["id"], recent_close["status"])
-        return {"placed": False, "reason": f"Re-entry cooldown: {trade_symbol} closed recently"}
-
     ch_pnl = _todays_realised_pnl()
     if ch_pnl <= -MAX_DAILY_LOSS_CH3:
         log.warning("DAILY LOSS LIMIT [CH3]: P&L ₹%.0f (limit -₹%d). Skipping.", ch_pnl, MAX_DAILY_LOSS_CH3)
@@ -615,6 +606,11 @@ def _close_trade_by_id(trade_id: int, exit_price: float, reason: str) -> None:
                 "UPDATE trades SET status = ?, exit_price = ?, pnl = ?, charges = ?, peak_price = ? WHERE id = ?",
                 (status, exit_price, net_pnl, charges["total"], peak, row["id"]),
             )
+
+            # Clean up msg_id mapping for closed trade
+            _msg_id_to_symbol_inv = {v: k for k, v in _msg_id_to_symbol.items()}
+            if row["symbol"] in _msg_id_to_symbol_inv:
+                _msg_id_to_symbol.pop(_msg_id_to_symbol_inv[row["symbol"]], None)
 
             log.info(
                 "AUTO-CLOSE (id=%d) %s: entry=%.2f exit=%.2f gross=%.2f charges=%.2f net=%.2f reason=%s",
@@ -1081,7 +1077,9 @@ async def start_listener() -> None:
 
             # Fire-and-forget: execute in background so handler returns immediately
             # and new signals are processed without waiting for trigger/order completion
-            async def _execute_in_background(_sig=sig, _fs=filter_score, _fl=filter_line, _rl=reason_lines, _ft=filter_tag):
+            _handler_msg_id = event.message.id
+
+            async def _execute_in_background(_sig=sig, _fs=filter_score, _fl=filter_line, _rl=reason_lines, _ft=filter_tag, _mid=_handler_msg_id):
                 try:
                     loop = asyncio.get_event_loop()
                     result = await loop.run_in_executor(_signal_executor, lambda: execute_signal(_sig, filter_score=_fs))
@@ -1093,6 +1091,8 @@ async def start_listener() -> None:
                         f"{_fl}\n{_rl}"
                     )
                     if result["placed"]:
+                        _msg_id_to_symbol[_mid] = result["symbol"]
+                        log.info("[CH3] Mapped msg_id=%d -> %s for delete detection", _mid, result["symbol"])
                         _notify(
                             f"*[CH3] Order placed*\n"
                             f"{result['symbol']} x{result['qty']}\n"
@@ -1126,6 +1126,38 @@ async def start_listener() -> None:
             return
 
         log.info("[CH3] Not an entry signal or follow-up, skipping.")
+
+    # Deleted-signal detection — treat as "Avoid" (close the trade immediately)
+    @client.on(events.MessageDeleted(chats=[ch3_int] if _telegram_connected else []))
+    async def on_delete(event):
+        for mid in event.deleted_ids:
+            sym = _msg_id_to_symbol.pop(mid, None)
+            if sym is None:
+                continue
+            log.info("[CH3] Signal msg %d DELETED — treating as Avoid for %s", mid, sym)
+            from src.storage import db
+            db.init_db()
+            with db.get_conn() as conn:
+                open_trade = conn.execute(
+                    "SELECT id, broker_key FROM trades WHERE symbol = ? AND status = 'OPEN' AND channel = 'ch3' LIMIT 1",
+                    (sym,),
+                ).fetchone()
+            if open_trade:
+                log.info("[CH3] DELETED — closing open trade %d: %s", open_trade["id"], sym)
+                from src.broker.upstox_data import UpstoxData
+                try:
+                    ltp = UpstoxData().ltp(open_trade["broker_key"])
+                    if ltp and ltp > 0:
+                        _close_trade_by_id(open_trade["id"], ltp, "signal_deleted")
+                        _notify(f"🗑️ [CH3] Signal DELETED — closed {sym} at {ltp:.0f}")
+                    else:
+                        log.warning("[CH3] DELETED — no LTP for %s, cannot close", sym)
+                except Exception as exc:
+                    log.error("[CH3] DELETED close error: %s", exc)
+            else:
+                _avoid_symbols.add(sym)
+                log.info("[CH3] DELETED — %s not open yet, added to skip set", sym)
+                _notify(f"🗑️ [CH3] Signal DELETED — will skip {sym}")
 
     # Polling fallback — poll channel every 5s during market hours.
     # If event handler misses messages, fetch and process them here.
@@ -1188,7 +1220,9 @@ async def start_listener() -> None:
                                     log.info("[CH3] POLL signal: %s %s %s trigger=%.2f",
                                              sig.symbol, sig.strike, sig.option_type, sig.trigger_price)
 
-                                    async def _poll_exec(_s=sig):
+                                    _poll_msg_id = m.id
+
+                                    async def _poll_exec(_s=sig, _pmid=_poll_msg_id):
                                         try:
                                             _notify(f"📡 [CH3] Poll caught signal: {_s.symbol} {_s.strike} {_s.option_type}")
                                             import time as _pt
@@ -1198,6 +1232,8 @@ async def start_listener() -> None:
                                             res = await _loop.run_in_executor(_signal_executor, lambda: execute_signal(_s))
                                             log.info("[CH3] TIMING: poll_exec total (incl execute_signal) %.1fs", _pt.monotonic() - _pt0)
                                             if res["placed"]:
+                                                _msg_id_to_symbol[_pmid] = res["symbol"]
+                                                log.info("[CH3] Poll mapped msg_id=%d -> %s for delete detection", _pmid, res["symbol"])
                                                 _notify(f"✅ [CH3] POLL order placed\n{res['symbol']} x{res['qty']}\nEntry: {res['entry']}")
                                                 log.info("[CH3] Poll order placed: %s", res)
                                             else:

@@ -30,6 +30,8 @@ _signal_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ch5-exe
 _execute_lock = threading.Lock()
 _avoid_symbols: set[str] = set()
 
+_msg_id_to_symbol: dict[int, str] = {}
+
 
 def _watchdog_ping():
     """Ping the systemd watchdog (no-op if not running under systemd)."""
@@ -645,6 +647,10 @@ def _close_trade_by_id(trade_id: int, exit_price: float, reason: str) -> None:
                 (status, exit_price, net_pnl, charges["total"], peak, row["id"]),
             )
 
+            _msg_id_to_symbol_inv = {v: k for k, v in _msg_id_to_symbol.items()}
+            if row["symbol"] in _msg_id_to_symbol_inv:
+                _msg_id_to_symbol.pop(_msg_id_to_symbol_inv[row["symbol"]], None)
+
             log.info(
                 "AUTO-CLOSE (id=%d) %s: entry=%.2f exit=%.2f gross=%.2f charges=%.2f net=%.2f reason=%s",
                 row["id"], row["symbol"], entry_price, exit_price, gross_pnl,
@@ -1024,7 +1030,9 @@ async def start_listener() -> None:
                      sig.symbol, sig.strike, sig.option_type,
                      sig.trigger_price, sig.stop_loss, sig.targets, sig.expiry_date)
 
-            async def _execute_in_background(_sig=sig):
+            _handler_msg_id = event.message.id
+
+            async def _execute_in_background(_sig=sig, _mid=_handler_msg_id):
                 try:
                     loop = asyncio.get_event_loop()
                     result = await loop.run_in_executor(_signal_executor, lambda: execute_signal(_sig))
@@ -1035,6 +1043,8 @@ async def start_listener() -> None:
                         f"Targets: {', '.join(str(int(t)) for t in _sig.targets)}"
                     )
                     if result["placed"]:
+                        _msg_id_to_symbol[_mid] = result["symbol"]
+                        log.info("[CH5] Mapped msg_id=%d -> %s for delete detection", _mid, result["symbol"])
                         _notify(
                             f"*[CH5] Order placed*\n"
                             f"{result['symbol']} x{result['qty']}\n"
@@ -1067,6 +1077,37 @@ async def start_listener() -> None:
             return
 
         log.info("[CH5] Not an entry signal or follow-up, skipping.")
+
+    @client.on(events.MessageDeleted(chats=[ch5_int] if _telegram_connected else []))
+    async def on_delete(event):
+        for mid in event.deleted_ids:
+            sym = _msg_id_to_symbol.pop(mid, None)
+            if sym is None:
+                continue
+            log.info("[CH5] Signal msg %d DELETED — treating as Avoid for %s", mid, sym)
+            from src.storage import db
+            db.init_db()
+            with db.get_conn() as conn:
+                open_trade = conn.execute(
+                    "SELECT id, broker_key FROM trades WHERE symbol = ? AND status = 'OPEN' AND channel = 'ch5' LIMIT 1",
+                    (sym,),
+                ).fetchone()
+            if open_trade:
+                log.info("[CH5] DELETED — closing open trade %d: %s", open_trade["id"], sym)
+                from src.broker.upstox_data import UpstoxData
+                try:
+                    ltp = UpstoxData().ltp(open_trade["broker_key"])
+                    if ltp and ltp > 0:
+                        _close_trade_by_id(open_trade["id"], ltp, "signal_deleted")
+                        _notify(f"🗑️ [CH5] Signal DELETED — closed {sym} at {ltp:.0f}")
+                    else:
+                        log.warning("[CH5] DELETED — no LTP for %s, cannot close", sym)
+                except Exception as exc:
+                    log.error("[CH5] DELETED close error: %s", exc)
+            else:
+                _avoid_symbols.add(sym)
+                log.info("[CH5] DELETED — %s not open yet, added to skip set", sym)
+                _notify(f"🗑️ [CH5] Signal DELETED — will skip {sym}")
 
     # Polling fallback — poll channel every 5s during market hours
     async def _health_check():
@@ -1137,12 +1178,16 @@ async def start_listener() -> None:
                                     log.info("[CH5] POLL signal: %s %s %s trigger=%.2f",
                                              sig.symbol, sig.strike, sig.option_type, sig.trigger_price)
 
-                                    async def _poll_exec(_s=sig):
+                                    _poll_msg_id = m.id
+
+                                    async def _poll_exec(_s=sig, _pmid=_poll_msg_id):
                                         try:
                                             _notify(f"📡 [CH5] Poll caught signal: {_s.symbol} {_s.strike} {_s.option_type}")
                                             _loop = asyncio.get_event_loop()
                                             res = await _loop.run_in_executor(_signal_executor, lambda: execute_signal(_s))
                                             if res["placed"]:
+                                                _msg_id_to_symbol[_pmid] = res["symbol"]
+                                                log.info("[CH5] Poll mapped msg_id=%d -> %s for delete detection", _pmid, res["symbol"])
                                                 _notify(f"✅ [CH5] POLL order placed\n{res['symbol']} x{res['qty']}\nEntry: {res['entry']}")
                                                 log.info("[CH5] Poll order placed: %s", res)
                                             else:
