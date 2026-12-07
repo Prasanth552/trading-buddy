@@ -1176,6 +1176,20 @@ async def start_listener() -> None:
                     log.info("[CH3] Health: reconnected (was disconnected)")
                     continue
 
+                # Pre-build instrument index before market open so first trade is instant
+                if ist_now.weekday() < 5 and ist_now.hour == 9 and ist_now.minute == 14:
+                    from datetime import datetime as _dt
+                    _today_str = ist_now.date().isoformat()
+                    if _instrument_index_date != _today_str or not _instrument_index:
+                        try:
+                            from src.broker.upstox_client import load_fo_instruments
+                            _insts = load_fo_instruments()
+                            _build_instrument_index(_insts)
+                            del _insts
+                            log.info("[CH3] Pre-market index refresh: %d keys", len(_instrument_index))
+                        except Exception as _ie:
+                            log.warning("[CH3] Pre-market index refresh failed: %s", _ie)
+
                 if not is_market:
                     await client.get_me()
                     _consecutive_stale[0] = 0
