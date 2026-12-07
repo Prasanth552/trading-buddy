@@ -271,6 +271,8 @@ class UpstoxClient:
                     "strategy": "ENTRY",
                     "trigger_type": "BELOW",
                     "trigger_price": trigger_price,
+                    "order_type": "MARKET",
+                    "price": 0,
                 },
             ],
         }
@@ -309,6 +311,8 @@ class UpstoxClient:
                 "strategy": "ENTRY",
                 "trigger_type": "BELOW",
                 "trigger_price": trigger_price,
+                "order_type": "MARKET",
+                "price": 0,
             }],
         }
         try:
