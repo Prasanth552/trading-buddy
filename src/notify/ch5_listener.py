@@ -458,12 +458,12 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, filter_score: i
     log.info("Live LTP for %s: %.2f (signal: %.2f) [fetch %.1fs, total %.1fs]",
              instrument_token, entry_price, sig.trigger_price, _time.monotonic() - t4, _time.monotonic() - t0)
 
-    # Wait for trigger: if LTP < trigger, poll every 1s for up to 3 min
+    # Wait for trigger: if LTP < trigger, poll every 1s for up to 10 min
     if entry_price < sig.trigger_price:
-        log.info("[CH5] WAITING for trigger: LTP %.2f < ABOVE %.0f — polling every 1s (max 3 min)",
+        log.info("[CH5] WAITING for trigger: LTP %.2f < ABOVE %.0f — polling every 1s (max 10 min)",
                  entry_price, sig.trigger_price)
         _notify(f"⏳ *Waiting for trigger*\nLTP ₹{entry_price:.2f} < ABOVE {sig.trigger_price:.0f}\n{trade_symbol}")
-        deadline = _time.time() + 180
+        deadline = _time.time() + 600
         while _time.time() < deadline:
             _time.sleep(1)
             entry_price = _fetch_ltp()
@@ -473,9 +473,9 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, filter_score: i
                 log.info("[CH5] TRIGGER HIT: LTP %.2f >= %.0f — entering now", entry_price, sig.trigger_price)
                 break
         else:
-            log.warning("[CH5] Trigger wait expired (3 min): LTP %.2f < %.0f", entry_price, sig.trigger_price)
-            _notify(f"⚠️ *Signal expired* — trigger {sig.trigger_price:.0f} not hit in 3 min\n{trade_symbol}")
-            return {"placed": False, "reason": "Trigger not hit in 3 min (LTP " + str(entry_price) + ")"}
+            log.warning("[CH5] Trigger wait expired (10 min): LTP %.2f < %.0f", entry_price, sig.trigger_price)
+            _notify(f"⚠️ *Signal expired* — trigger {sig.trigger_price:.0f} not hit in 10 min\n{trade_symbol}")
+            return {"placed": False, "reason": "Trigger not hit in 10 min (LTP " + str(entry_price) + ")"}
 
     entry_price = round(entry_price * (1 + SLIPPAGE_PCT), 2)
 

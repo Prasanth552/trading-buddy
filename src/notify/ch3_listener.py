@@ -421,11 +421,11 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
     entry_price = _fetch_ltp() or sig.trigger_price
     log.info("Live LTP for %s: %.2f (signal: %.2f) [fetch %.1fs, total %.1fs]", instrument_token, entry_price, sig.trigger_price, _time.monotonic() - t4, _time.monotonic() - t0)
 
-    # Wait for trigger: if LTP < entry_low, poll every 1s for up to 3 min (short — don't block long)
+    # Wait for trigger: if LTP < entry_low, poll every 1s for up to 10 min
     if sig.entry_low > 0 and entry_price < sig.entry_low:
-        log.info("[CH3] WAITING for trigger: LTP %.2f < ABOVE %d — polling every 1s (max 3 min)", entry_price, sig.entry_low)
+        log.info("[CH3] WAITING for trigger: LTP %.2f < ABOVE %d — polling every 1s (max 10 min)", entry_price, sig.entry_low)
         _notify(f"⏳ *Waiting for trigger*\nLTP ₹{entry_price:.2f} < ABOVE {sig.entry_low}\n{trade_symbol}")
-        deadline = _time.time() + 180  # 3 minutes (was 15 — reduced to avoid blocking new signals)
+        deadline = _time.time() + 600  # 10 minutes
         while _time.time() < deadline:
             _time.sleep(1)
             entry_price = _fetch_ltp()
@@ -435,9 +435,9 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
                 log.info("[CH3] TRIGGER HIT: LTP %.2f >= %d — entering now", entry_price, sig.entry_low)
                 break
         else:
-            log.warning("[CH3] Trigger wait expired (3 min): LTP %.2f < %d", entry_price, sig.entry_low)
-            _notify(f"⚠️ *Signal expired* — trigger {sig.entry_low} not hit in 3 min\n{trade_symbol}")
-            return {"placed": False, "reason": f"Trigger {sig.entry_low} not hit in 3 min (LTP {entry_price})"}
+            log.warning("[CH3] Trigger wait expired (10 min): LTP %.2f < %d", entry_price, sig.entry_low)
+            _notify(f"⚠️ *Signal expired* — trigger {sig.entry_low} not hit in 10 min\n{trade_symbol}")
+            return {"placed": False, "reason": f"Trigger {sig.entry_low} not hit in 10 min (LTP {entry_price})"}
 
     entry_price = round(entry_price * (1 + SLIPPAGE_PCT), 2)
 
