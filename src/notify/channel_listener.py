@@ -98,6 +98,7 @@ def _ch3_set_enabled(val: bool):
 CH3_ENABLED: bool = _ch3_is_enabled()
 CH2_MAX_LOSS = 1500  # ₹1,500 hard cap for CH2 trades
 CH2_FLOOR_LEVELS = [1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000]
+CH1_FLOOR_LEVELS = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000]
 MAX_DAILY_LOSS = 25000  # ₹25,000 global daily loss limit (for ch1/ch2 only)
 MAX_DAILY_LOSS_PER_STRATEGY = {
     "ch1": 25000,
@@ -1997,7 +1998,7 @@ def _loss_cap_for_channel(ch: str) -> float:
 
 
 def _floor_for_channel(ch: str) -> float:
-    if ch in ("ch1", "ch1b", "ch3"):
+    if ch in ("ch3",):
         return 0
     if ch == "ch2f":
         return CH2F_PROFIT_FLOOR
@@ -2023,6 +2024,8 @@ def _floor_levels_for_channel(ch: str) -> list[float] | None:
         return BSQ_FLOOR_LEVELS
     if ch == "ch2":
         return CH2_FLOOR_LEVELS
+    if ch in ("ch1", "ch1b"):
+        return CH1_FLOOR_LEVELS
     return None
 
 
@@ -4604,7 +4607,7 @@ async def start_listener() -> None:
                             f"Loss hit ₹{abs(net_pnl):,.0f} (cap: ₹{loss_cap:,})\n"
                             f"Auto-closed to protect capital."
                         )
-                    elif trade["target_price"] and ltp >= trade["target_price"]:
+                    elif trade["target_price"] and ltp >= trade["target_price"] and ch not in ("ch1", "ch1b"):
                         remaining = trade["targets_remaining"] or ""
                         if remaining:
                             next_tgts = [float(t) for t in remaining.split(",") if t.strip()]
@@ -6097,6 +6100,10 @@ async def start_listener() -> None:
             _trail_m = re.match(r'^[\s]*(\d+\.?\d*)\s*,?\s*BOOK\s*(?:OR|/)\s*TRAIL\s*$', _upper)
             if _trail_m:
                 trail_price = float(_trail_m.group(1))
+                if _ch1_held_above:
+                    log.info("[%s] FAST: BOOK OR TRAIL %.2f — SKIPPED (held ABOVE signal active, trail is commentary)",
+                             ch_label, trail_price)
+                    return
                 log.info("[%s] FAST: BOOK OR TRAIL %.2f — trailing SL", ch_label, trail_price)
                 await asyncio.to_thread(_move_sl, channel, ch_label, None, trail_price, False)
                 return
