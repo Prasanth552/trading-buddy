@@ -479,19 +479,8 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, filter_score: i
 
     entry_price = round(entry_price * (1 + SLIPPAGE_PCT), 2)
 
-    # Reject if price too far past trigger (must have >=50% of trigger->T1 range left)
+    # Reject if price already past T1
     max_entry = sig.targets[0] if sig.targets else 0
-    if max_entry > 0 and sig.trigger_price > 0:
-        midpoint = sig.trigger_price + (max_entry - sig.trigger_price) * 0.75
-        if entry_price > midpoint:
-            log.warning("ENTRY REJECTED: LTP %.2f > midpoint %.2f (trigger=%.0f T1=%.0f)",
-                        entry_price, midpoint, sig.trigger_price, max_entry)
-            _notify(
-                f"⚠️ *ENTRY REJECTED — too far past trigger*\n"
-                f"LTP ₹{entry_price:.2f} > mid {midpoint:.0f} (trigger {sig.trigger_price:.0f}→T1 {max_entry:.0f})\n"
-                f"{trade_symbol}"
-            )
-            return {"placed": False, "reason": "LTP " + str(entry_price) + " past midpoint " + str(midpoint)}
     if max_entry > 0 and entry_price > max_entry:
         log.warning("ENTRY REJECTED: LTP %.2f > T1 %.2f (too far past entry)", entry_price, max_entry)
         _notify(f"⚠️ *ENTRY REJECTED — price past T1*\nLTP ₹{entry_price:.2f} > T1 {max_entry}\n{trade_symbol}")
