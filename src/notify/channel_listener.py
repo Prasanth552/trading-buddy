@@ -117,6 +117,7 @@ MAX_DAILY_LOSS_PER_STRATEGY = {
     "orf": 25000,
     "aft": 25000,
     "idx": 25000,
+    "ch6": 4000,
 }
 CH2_INDEX_ONLY = {"NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY"}
 
@@ -1365,7 +1366,7 @@ def _todays_realised_pnl(channel: str | None = None) -> float:
     return row["total"] if row else 0
 
 
-def execute_signal(sig: ParsedSignal, *, channel: str = "ch1", max_lots: int | None = None, filter_score: int | None = None) -> dict[str, Any]:
+def execute_signal(sig: ParsedSignal, *, channel: str = "ch1", max_lots: int | None = None, filter_score: int | None = None, override_entry_price: float | None = None) -> dict[str, Any]:
     """Place an option order through the Upstox broker (paper/sandbox)."""
     from src.broker.upstox_client import UpstoxClient
     from src.storage import db
@@ -1448,22 +1449,27 @@ def execute_signal(sig: ParsedSignal, *, channel: str = "ch1", max_lots: int | N
 
     instrument_token = opt.get("instrument_key") or opt.get("instrument_token", "")
 
-    # Fetch live LTP so entry reflects actual market price, not signal price
+    # Use override price (from ABOVE activation LTP) or fetch live LTP
     entry_price = sig.trigger_price
-    try:
-        from src.broker.upstox_data import UpstoxData
-        ud = UpstoxData()
-        ltp_data = ud._get("/v2/market-quote/ltp",
-                           params={"instrument_key": instrument_token}).get("data", {})
-        for item in ltp_data.values():
-            lp = item.get("last_price")
-            if lp and lp > 0:
-                entry_price = float(lp)
-                log.info("Live LTP for %s: %.2f (signal price: %.2f)",
-                         instrument_token, entry_price, sig.trigger_price)
-                break
-    except Exception as exc:  # noqa: BLE001
-        log.warning("LTP fetch failed, using signal price: %s", exc)
+    if override_entry_price is not None and override_entry_price > 0:
+        entry_price = override_entry_price
+        log.info("Using override entry price %.2f (signal trigger: %.2f)",
+                 entry_price, sig.trigger_price)
+    else:
+        try:
+            from src.broker.upstox_data import UpstoxData
+            ud = UpstoxData()
+            ltp_data = ud._get("/v2/market-quote/ltp",
+                               params={"instrument_key": instrument_token}).get("data", {})
+            for item in ltp_data.values():
+                lp = item.get("last_price")
+                if lp and lp > 0:
+                    entry_price = float(lp)
+                    log.info("Live LTP for %s: %.2f (signal price: %.2f)",
+                             instrument_token, entry_price, sig.trigger_price)
+                    break
+        except Exception as exc:  # noqa: BLE001
+            log.warning("LTP fetch failed, using signal price: %s", exc)
 
     # Liquidity filter: skip very cheap options (wide spreads in live)
     if entry_price < MIN_OPTION_PREMIUM and channel in ("oeh", "oel", "orb", "orb_ce", "orb_pe"):
@@ -1599,7 +1605,9 @@ def _close_trade_by_id(trade_id: int, exit_price: float, reason: str) -> None:
     """Close a specific trade by its DB id."""
     try:
         # Slippage: simulate selling at bid (slightly below LTP)
-        exit_price = round(exit_price * (1 - SLIPPAGE_PCT), 2)
+        # Skip slippage for SL exits — price is already the SL level
+        if reason != "sl_hit":
+            exit_price = round(exit_price * (1 - SLIPPAGE_PCT), 2)
 
         from src.storage import db
         db.init_db()
@@ -2029,7 +2037,7 @@ def _floor_levels_for_channel(ch: str) -> list[float] | None:
     return None
 
 
-def _execute_and_notify(sig: ParsedSignal, channel: str, ch_label: str) -> None:
+def _execute_and_notify(sig: ParsedSignal, channel: str, ch_label: str, override_entry_price: float | None = None) -> None:
     """Execute a channel signal with filter scoring and notifications."""
     global _ch2_last_executed
     if channel == "ch2":
@@ -2061,7 +2069,7 @@ def _execute_and_notify(sig: ParsedSignal, channel: str, ch_label: str) -> None:
         f"{filter_line}\n{reason_lines}"
     )
 
-    result = execute_signal(sig, channel=channel, filter_score=filter_score)
+    result = execute_signal(sig, channel=channel, filter_score=filter_score, override_entry_price=override_entry_price)
     if result["placed"]:
         _notify(
             f"*[{ch_label}] Order placed*\n"
@@ -4450,7 +4458,7 @@ async def start_listener() -> None:
             try:
                 # --- CH1 ABOVE price monitor: check ALL held signals for trigger cross ---
                 _ch1_above_check_counter += 1
-                if _ch1_held_above and _ch1_above_check_counter % 3 == 0:
+                if _ch1_held_above:
                     try:
                         from src.broker.upstox_data import UpstoxData, load_cached_token
                         _above_token = load_cached_token()
@@ -4484,13 +4492,13 @@ async def start_listener() -> None:
                                                 _notify(f"[{hold['label']}] ABOVE auto-activated:\n"
                                                         f"LTP {_above_ltp:.1f} crossed trigger {trig:.0f}\n"
                                                         f"{sym_key}")
-                                                await asyncio.to_thread(_execute_and_notify, hold["sig"], hold["channel"], hold["label"])
+                                                await asyncio.to_thread(_execute_and_notify, hold["sig"], hold["channel"], hold["label"], _above_ltp)
                                             break
                                 for k in activated_keys:
                                     _ch1_held_above.pop(k, None)
                     except Exception as exc:
-                        if _ch1_above_check_counter % 60 == 0:
-                            log.warning("CH1 ABOVE price monitor error: %s", exc)
+                        log.warning("CH1 ABOVE price monitor error (%d held): %s",
+                                    len(_ch1_held_above), exc)
 
                 db.init_db()
                 with db.get_conn() as conn:
@@ -4635,9 +4643,10 @@ async def start_listener() -> None:
                             _close_trade_by_id(tid, ltp, "target_hit")
                             _peak_net.pop(tid, None)
                     elif trade["stop_price"] and ltp <= trade["stop_price"]:
-                        log.info("SL HIT for %s: LTP=%.2f <= SL=%.2f net=₹%.0f",
-                                 trade["symbol"], ltp, trade["stop_price"], net_pnl)
-                        _close_trade_by_id(tid, ltp, "sl_hit")
+                        sl_exit = trade["stop_price"]
+                        log.info("SL HIT for %s: LTP=%.2f <= SL=%.2f — exiting at SL %.2f net=₹%.0f",
+                                 trade["symbol"], ltp, trade["stop_price"], sl_exit, net_pnl)
+                        _close_trade_by_id(tid, sl_exit, "sl_hit")
                         _peak_net.pop(tid, None)
                     else:
                         ch = trade["channel"] or "ch1"
@@ -6199,6 +6208,7 @@ async def start_listener() -> None:
 
                     # Fast entry: check LTP immediately — if already above trigger, enter now
                     _ch2_above_entered = False
+                    _ch2_above_ltp_val = 0.0
                     if sig.trigger_price > 0:
                         _ch2_ltp_above = False
                         try:
@@ -6221,6 +6231,7 @@ async def start_listener() -> None:
                                             _ltp = _item.get("last_price")
                                             if _ltp and _ltp > 0 and _ltp >= sig.trigger_price:
                                                 _ch2_ltp_above = True
+                                                _ch2_above_ltp_val = _ltp
                                                 log.info("[CH2] ABOVE LTP check: %.2f >= trigger %.2f — will enter",
                                                          _ltp, sig.trigger_price)
                                             else:
@@ -6236,7 +6247,7 @@ async def start_listener() -> None:
                             if _ch2_can_execute(sig, _above_msg_id, origin_msg_id=_above_msg_id):
                                 log.info("[CH2] ABOVE dedup passed — executing via thread")
                                 try:
-                                    await asyncio.to_thread(_execute_and_notify, sig, channel, ch_label)
+                                    await asyncio.to_thread(_execute_and_notify, sig, channel, ch_label, _ch2_above_ltp_val or None)
                                     log.info("[CH2] ABOVE execution thread completed")
                                 except Exception as exc:
                                     log.error("[CH2] ABOVE execution FAILED: %s", exc, exc_info=True)
@@ -6316,7 +6327,7 @@ async def start_listener() -> None:
                                         _notify(f"[{ch_label}] ABOVE immediate entry:\n"
                                                 f"LTP {_imm_ltp:.1f} already >= trigger {sig.trigger_price:.0f}\n"
                                                 f"{sym_key} — entering now!")
-                                        _execute_and_notify(sig, channel, ch_label)
+                                        _execute_and_notify(sig, channel, ch_label, _imm_ltp)
                                         return broker_key, True
                                     break
                         except Exception as exc:
@@ -6475,8 +6486,8 @@ async def start_listener() -> None:
 
         log.info("[%s] Not an entry signal or follow-up, skipping.", ch_label)
 
-    # Stale-stream health check — detect dead Telethon update streams and reconnect.
-    # NEVER call client.disconnect() — it ends run_until_disconnected() and kills the process.
+    # Stale-stream health check — detect dead Telethon update streams and restart.
+    _health_restart_count = [0]
     async def _health_check():
         while True:
             await asyncio.sleep(20)
@@ -6487,21 +6498,21 @@ async def start_listener() -> None:
                     log.warning("[HEALTH] Connection lost — reconnecting...")
                     await client.connect()
                     log.info("[HEALTH] Reconnected (was disconnected)")
+                    _last_msg_time[0] = _time.time()
                 elif silence > 120:
                     ist_now = mc.now_ist()
                     if 9 <= ist_now.hour < 16:
-                        log.warning("[HEALTH] No messages for %.0fs — forcing reconnect", silence)
-                        try:
-                            if client._sender and getattr(client._sender, '_transport', None):
-                                client._sender._transport.close()
-                        except Exception:
-                            pass
-                        await asyncio.sleep(2)
-                        await client.connect()
-                        _last_msg_time[0] = now
-                        log.info("[HEALTH] Forced reconnect done (stale stream)")
-                else:
+                        _health_restart_count[0] += 1
+                        log.error("[HEALTH] No messages for %.0fs — stream dead (restart #%d), exiting for systemd restart",
+                                  silence, _health_restart_count[0])
+                        _notify("⚠️ *STREAM DEAD* — No messages for "
+                                f"{int(silence)}s. Restarting process (#{_health_restart_count[0]})...")
+                        await asyncio.sleep(1)
+                        import sys
+                        sys.exit(1)
+                elif silence > 60:
                     await client.get_me()
+                    log.debug("[HEALTH] Ping OK (silence=%.0fs)", silence)
             except Exception as exc:
                 log.warning("[HEALTH] Check failed (%s) — reconnecting...", exc)
                 try:
