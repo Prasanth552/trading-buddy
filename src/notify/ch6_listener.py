@@ -194,8 +194,11 @@ def parse_signal_ch6(text: str) -> ParsedSignal | None:
     sl_m = re.search(r'(?:STOP\s*LOSS|SL)\s*[:\s]*(\d+)', upper)
     sl = int(sl_m.group(1)) if sl_m else round(trigger * 0.70, 2)
 
-    # Always use our own targets: TGT1=entry+40, TGT2=entry+80
-    targets = [round(trigger + 40), round(trigger + 80)]
+    # Our own targets: SENSEX +40/+80, NIFTY/BANKNIFTY +30/+60
+    if symbol_raw == "SENSEX":
+        targets = [round(trigger + 40), round(trigger + 80)]
+    else:
+        targets = [round(trigger + 30), round(trigger + 60)]
 
     return ParsedSignal(
         action="BUY",
