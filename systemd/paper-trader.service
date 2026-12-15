@@ -1,0 +1,20 @@
+[Unit]
+Description=Paper Trading Bot — Free Channel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pklprasanth522
+WorkingDirectory=/home/pklprasanth522/Trading-Buddy
+EnvironmentFile=/home/pklprasanth522/Trading-Buddy/.env
+Environment=PYTHONPATH=/home/pklprasanth522/Trading-Buddy
+ExecStart=/home/pklprasanth522/Trading-Buddy/.venv/bin/python3 -m src.notify.paper_trader
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=paper-trader
+
+[Install]
+WantedBy=multi-user.target
