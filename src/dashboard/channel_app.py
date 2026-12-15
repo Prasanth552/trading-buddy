@@ -70,7 +70,7 @@ async def _ws_stats_loop():
             _ensure_db()
             today_iso = mc.now_ist().date().isoformat()
             payload: dict[str, dict] = {}
-            for ch in ("ch3", "oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "crude"):
+            for ch in ("ch3", "oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "crude", "paper"):
                 cf = _ch_filter(ch)
                 with db.get_conn() as conn:
                     row = conn.execute(f"""SELECT
@@ -138,7 +138,7 @@ async def _ws_ltp_loop():
         try:
             _ensure_db()
             open_trades: list[dict] = []
-            for ch in ("oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "ch3", "pdhl", "orf", "aft", "crude"):
+            for ch in ("oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "ch3", "pdhl", "orf", "aft", "crude", "paper"):
                 cf = _ch_filter(ch)
                 with db.get_conn() as conn:
                     rows = conn.execute(
@@ -226,6 +226,7 @@ _CH_FILTERS = {
     "ch2f": f"({_CHANNEL_FILTER_BASE} AND channel = 'ch2f')",
     "ch1f": f"({_CHANNEL_FILTER_BASE} AND (channel IS NULL OR channel = 'ch1') AND filter_score >= 50)",
     "crude": "(symbol LIKE 'CRUDEOIL%' AND channel = 'crude')",
+    "paper": "(channel = 'paper')",
 }
 
 
@@ -1385,6 +1386,7 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   <button class="tab" onclick="switchCh('ch2')" id="tab-ch2"><span class=ico>SG</span> CH2</button>
   <button class="tab" onclick="switchCh('ch3')" id="tab-ch3"><span class=ico>BR</span> CH3</button>
   <button class="tab" onclick="switchCh('crude')" id="tab-crude"><span class=ico>🛢</span> CRUDE</button>
+  <button class="tab" onclick="switchCh('paper')" id="tab-paper"><span class=ico>📝</span> PAPER</button>
 </div>
 
 <div class=wrap>
