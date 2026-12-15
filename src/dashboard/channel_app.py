@@ -70,7 +70,7 @@ async def _ws_stats_loop():
             _ensure_db()
             today_iso = mc.now_ist().date().isoformat()
             payload: dict[str, dict] = {}
-            for ch in ("ch3", "oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe"):
+            for ch in ("ch3", "oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "crude"):
                 cf = _ch_filter(ch)
                 with db.get_conn() as conn:
                     row = conn.execute(f"""SELECT
@@ -138,7 +138,7 @@ async def _ws_ltp_loop():
         try:
             _ensure_db()
             open_trades: list[dict] = []
-            for ch in ("oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "ch3", "pdhl", "orf", "aft"):
+            for ch in ("oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "ch3", "pdhl", "orf", "aft", "crude"):
                 cf = _ch_filter(ch)
                 with db.get_conn() as conn:
                     rows = conn.execute(
@@ -225,6 +225,7 @@ _CH_FILTERS = {
     "bsq_pe": f"({_CHANNEL_FILTER_BASE} AND channel = 'bsq_pe')",
     "ch2f": f"({_CHANNEL_FILTER_BASE} AND channel = 'ch2f')",
     "ch1f": f"({_CHANNEL_FILTER_BASE} AND (channel IS NULL OR channel = 'ch1') AND filter_score >= 50)",
+    "crude": "(symbol LIKE 'CRUDEOIL%' AND channel = 'crude')",
 }
 
 
@@ -873,6 +874,29 @@ def api_ch3_toggle() -> JSONResponse:
     return JSONResponse({"enabled": new_state})
 
 
+_CRUDE_FLAG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data", ".crude_enabled")
+
+@app.get("/api/crude/status")
+def api_crude_status() -> JSONResponse:
+    try:
+        enabled = open(_CRUDE_FLAG_FILE).read().strip() != "0"
+    except FileNotFoundError:
+        enabled = False
+    return JSONResponse({"enabled": enabled})
+
+@app.post("/api/crude/toggle")
+def api_crude_toggle() -> JSONResponse:
+    try:
+        enabled = open(_CRUDE_FLAG_FILE).read().strip() != "0"
+    except FileNotFoundError:
+        enabled = False
+    new_state = not enabled
+    os.makedirs(os.path.dirname(_CRUDE_FLAG_FILE), exist_ok=True)
+    with open(_CRUDE_FLAG_FILE, "w") as f:
+        f.write("1" if new_state else "0")
+    return JSONResponse({"enabled": new_state})
+
+
 @app.post("/api/close/{trade_id}")
 def api_close_trade(trade_id: int) -> JSONResponse:
     _ensure_db()
@@ -1360,6 +1384,7 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   <button class="tab" onclick="switchCh('ch1')" id="tab-ch1"><span class=ico>DT</span> CH1</button>
   <button class="tab" onclick="switchCh('ch2')" id="tab-ch2"><span class=ico>SG</span> CH2</button>
   <button class="tab" onclick="switchCh('ch3')" id="tab-ch3"><span class=ico>BR</span> CH3</button>
+  <button class="tab" onclick="switchCh('crude')" id="tab-crude"><span class=ico>🛢</span> CRUDE</button>
 </div>
 
 <div class=wrap>
@@ -1384,6 +1409,10 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 <div class="ch3-bar" id="ch3-bar">
   <span class="ch3-status" id="ch3-label">CH3 LIVE</span>
   <button class="ch3-btn" id="ch3-btn" onclick="toggleCh3()">Pause</button>
+</div>
+<div class="ch3-bar" id="crude-bar">
+  <span class="ch3-status" id="crude-label">CRUDE PAPER</span>
+  <button class="ch3-btn" id="crude-btn" onclick="toggleCrude()">Pause</button>
 </div>
 
 <!-- Stat chips -->
@@ -1579,6 +1608,21 @@ async function toggleCh3(){
   const btn=$('ch3-btn');if(btn)btn.textContent='…';
   try{const r=await fetch('/api/ch3/toggle',{method:'POST'});const d=await r.json();_updateCh3Bar(d.enabled)}catch(e){if(btn)btn.textContent='?'}}
 loadCh3Status();
+
+function _updateCrudeBar(enabled){
+  const bar=$('crude-bar'),lbl=$('crude-label'),btn=$('crude-btn');
+  if(!bar)return;
+  bar.className='ch3-bar '+(enabled?'on':'off');
+  lbl.textContent=enabled?'CRUDE PAPER — Tracking signals':'CRUDE PAUSED — Not tracking';
+  btn.textContent=enabled?'Pause':'Start';
+  if(CH!=='crude')bar.style.display='none';
+}
+async function loadCrudeStatus(){
+  try{const r=await fetch('/api/crude/status');const d=await r.json();_updateCrudeBar(d.enabled)}catch(e){}}
+async function toggleCrude(){
+  const btn=$('crude-btn');if(btn)btn.textContent='…';
+  try{const r=await fetch('/api/crude/toggle',{method:'POST'});const d=await r.json();_updateCrudeBar(d.enabled)}catch(e){if(btn)btn.textContent='?'}}
+loadCrudeStatus();
 
 // WebSocket — live push updates
 let _ws=null,_wsRetry=1000;
@@ -1842,6 +1886,7 @@ function switchCh(ch){
   $('stocksView').style.display=isStocks?'':'none';
   $('forexView').style.display='none';
   const ch3b=$('ch3-bar');if(ch3b){ch3b.style.display=ch==='ch3'?'flex':'none';}
+  const crb=$('crude-bar');if(crb){crb.style.display=ch==='crude'?'flex':'none';}
 
   if(isStrat){loadStrat();return}
   if(isStocks){loadStocks();return}
