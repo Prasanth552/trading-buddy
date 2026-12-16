@@ -95,6 +95,9 @@ def _connect() -> sqlite3.Connection:
     os.makedirs(config.DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(config.DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
+    # Multiple paper listeners and the dashboard share this WAL database.
+    # Wait briefly for a writer instead of surfacing transient lock errors.
+    conn.execute("PRAGMA busy_timeout = 30000;")
     conn.execute("PRAGMA foreign_keys = ON;")
     # WAL: lets readers (dashboard) and writers (scheduler/news job) work
     # concurrently without "database is locked" errors.

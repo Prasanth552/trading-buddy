@@ -437,7 +437,9 @@ async def _telegram_loop():
             sym_display = f"{sig.symbol} {int(sig.strike)} {sig.option_type}"
             log.info("Signal parsed: %s entry=%.0f-%.0f SL=%.0f TGT=%s",
                      sym_display, sig.entry_low, sig.entry_high, sig.stop_loss, sig.targets)
-            result = _execute_signal(sig, text[:300])
+            # LTP lookup, instrument resolution and SQLite writes are blocking.
+            # Keep Telethon's event loop free so later signals are not missed.
+            result = await asyncio.to_thread(_execute_signal, sig, text[:300])
             log.info("Result: %s", result)
 
     asyncio.create_task(_monitor_positions())

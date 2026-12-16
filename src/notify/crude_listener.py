@@ -505,11 +505,16 @@ async def start_listener() -> None:
         log.error("Telegram connection failed: %s", err)
         return
 
-    # Pre-load MCX instruments
-    try:
-        _load_mcx_instruments()
-    except Exception as exc:
-        log.warning("[CRUDE] Instrument pre-load failed: %s", exc)
+    # Do not block Telegram startup on the MCX instrument download.  The
+    # executor-backed handler can resolve lazily while this warm-up runs.
+    async def _warm_mcx_index():
+        try:
+            await asyncio.to_thread(_load_mcx_instruments)
+            log.info("[CRUDE] MCX instrument warm-up complete")
+        except Exception as exc:
+            log.warning("[CRUDE] Instrument pre-load failed: %s", exc)
+
+    asyncio.create_task(_warm_mcx_index())
 
     # Start position monitor
     asyncio.get_event_loop().create_task(_monitor_positions())
