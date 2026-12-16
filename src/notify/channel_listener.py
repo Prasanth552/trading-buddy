@@ -4380,7 +4380,9 @@ async def start_listener() -> None:
     ch3_int = _normalize_channel_id(ch3_id) if ch3_id else None
 
     # CH3 runs in its own isolated service (ch3_listener.py) — do NOT listen here
-    listen_channels = [c for c in [ch1_int or ch1_id, ch1b_int, ch2_int] if c]
+    isolated_ch1 = os.path.exists(os.path.join(config.DATA_DIR, ".ch1_isolated"))
+    primary = None if isolated_ch1 else (ch1_int or ch1_id)
+    listen_channels = [c for c in [primary, ch1b_int, ch2_int] if c]
     ch1b_ids = {ch1b_int} if ch1b_int else set()
     ch2_ids = {ch2_int} if ch2_int else set()
     if ch2_vip_int:
@@ -4505,7 +4507,9 @@ async def start_listener() -> None:
                     rows = conn.execute(
                         "SELECT id, symbol, price, qty, stop_price, target_price, "
                         "broker_key, channel, targets_remaining, peak_price, ts "
-                        "FROM trades WHERE status = 'OPEN' AND broker_key IS NOT NULL"
+                        "FROM trades WHERE status = 'OPEN' AND broker_key IS NOT NULL "
+                        "AND (? = 0 OR COALESCE(channel,'ch1') != 'ch1')",
+                        (int(isolated_ch1),),
                     ).fetchall()
                 if not rows:
                     # Check for trades closed externally (e.g. from dashboard)

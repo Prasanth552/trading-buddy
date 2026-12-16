@@ -1,0 +1,18 @@
+[Unit]
+Description=Trading Buddy CH1 isolated paper listener
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pklprasanth522
+WorkingDirectory=/home/pklprasanth522/Trading-Buddy
+EnvironmentFile=/home/pklprasanth522/Trading-Buddy/.env
+Environment=PYTHONPATH=.
+ExecStart=/home/pklprasanth522/Trading-Buddy/.venv/bin/python3 -m src.notify.ch1_paper
+Restart=always
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
