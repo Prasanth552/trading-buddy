@@ -26,8 +26,11 @@ from src.utils.logging import get_logger
 
 log = get_logger("ch3_listener")
 
-_signal_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ch3-exec")
-_execute_lock = threading.Lock()  # prevents duplicate orders from poll+handler race
+_signal_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ch3-exec")
+# Serialize only duplicate executions for the same contract.  A global lock here
+# allowed one waiting/slow signal to block every other CH3 symbol.
+_execute_locks: dict[str, threading.Lock] = {}
+_execute_locks_guard = threading.Lock()
 
 # "Avoid" suppression: tracks specific symbols to skip (from reply-to "Avoid" messages)
 _avoid_symbols: set[str] = set()  # e.g. {"NIFTY 25700 CE"}
@@ -329,15 +332,18 @@ def execute_signal(sig: ParsedSignal, *, filter_score: int | None = None) -> dic
 
     trade_symbol = f"{sig.symbol} {int(sig.strike)} {sig.option_type}"
 
-    # Lock to prevent poll+handler racing into duplicate orders
-    if not _execute_lock.acquire(timeout=0.5):
+    # Lock only this contract so duplicate poll/handler deliveries are safe
+    # without serializing unrelated signals.
+    with _execute_locks_guard:
+        lock = _execute_locks.setdefault(trade_symbol, threading.Lock())
+    if not lock.acquire(timeout=0.5):
         log.info("[CH3] execute_signal blocked by lock — another execution in progress for %s", trade_symbol)
         return {"placed": False, "reason": "Concurrent execution blocked"}
 
     try:
         return _execute_signal_locked(sig, trade_symbol, filter_score=filter_score)
     finally:
-        _execute_lock.release()
+        lock.release()
 
 
 def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score: int | None = None) -> dict[str, Any]:
@@ -1153,7 +1159,7 @@ async def start_listener() -> None:
                 log.info("[CH3] DELETED — %s not open yet, added to skip set", sym)
                 _notify(f"🗑️ [CH3] Signal DELETED — will skip {sym}")
 
-    # Polling fallback — poll channel every 5s during market hours.
+    # Polling fallback — poll channel every second during market hours.
     # If event handler misses messages, fetch and process them here.
     async def _health_check():
         import time as _t
@@ -1162,7 +1168,7 @@ async def start_listener() -> None:
             from src.utils.market_calendar import now_ist
             ist_now = now_ist()
             is_market = ist_now.weekday() < 5 and 9 <= ist_now.hour < 16
-            await asyncio.sleep(5 if is_market else 60)
+            await asyncio.sleep(1 if is_market else 60)
             try:
                 if not client.is_connected():
                     log.warning("[CH3] Health: connection lost — reconnecting...")
