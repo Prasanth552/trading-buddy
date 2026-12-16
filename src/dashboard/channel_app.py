@@ -17,6 +17,7 @@ import time as _time
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 import config
@@ -25,6 +26,8 @@ from src.utils import market_calendar as mc
 
 load_dotenv()
 app = FastAPI(title="Channel Trades", docs_url=None, redoc_url=None)
+
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)
 
 _db_ready = False
 
@@ -39,14 +42,13 @@ _ws_clients: set[WebSocket] = set()
 
 async def _ws_broadcast(data: dict) -> None:
     msg = json.dumps(data)
-    dead: list[WebSocket] = []
-    for ws in _ws_clients:
+    async def send(ws: WebSocket):
         try:
-            await ws.send_text(msg)
+            await asyncio.wait_for(ws.send_text(msg), timeout=2)
         except Exception:
-            dead.append(ws)
-    for ws in dead:
-        _ws_clients.discard(ws)
+            _ws_clients.discard(ws)
+
+    await asyncio.gather(*(send(ws) for ws in tuple(_ws_clients)))
 
 
 @app.websocket("/ws")
@@ -57,6 +59,8 @@ async def websocket_endpoint(websocket: WebSocket):
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         _ws_clients.discard(websocket)
 
 
@@ -67,42 +71,7 @@ async def _ws_stats_loop():
         if not _ws_clients:
             continue
         try:
-            _ensure_db()
-            today_iso = mc.now_ist().date().isoformat()
-            payload: dict[str, dict] = {}
-            for ch in ("ch3", "oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "crude", "paper"):
-                cf = _ch_filter(ch)
-                with db.get_conn() as conn:
-                    row = conn.execute(f"""SELECT
-                        COUNT(*) AS total,
-                        SUM(CASE WHEN status='OPEN' THEN 1 ELSE 0 END) AS open_count,
-                        SUM(CASE WHEN status LIKE 'CLOSED%' THEN 1 ELSE 0 END) AS closed,
-                        SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) AS wins,
-                        SUM(CASE WHEN pnl IS NOT NULL AND pnl <= 0 THEN 1 ELSE 0 END) AS losses,
-                        COALESCE(SUM(CASE WHEN pnl IS NOT NULL THEN pnl END),0) AS total_pnl,
-                        COALESCE(SUM(CASE WHEN pnl IS NOT NULL AND ts >= '{today_iso}' THEN pnl END),0) AS today_pnl,
-                        SUM(CASE WHEN ts >= '{today_iso}' THEN 1 ELSE 0 END) AS today_count
-                    FROM trades WHERE {cf}""").fetchone()
-                    s = dict(row)
-                    closed = s["closed"] or 0
-                    wins = s["wins"] or 0
-                    payload[ch] = {
-                        "today_pnl": round(s["today_pnl"], 2),
-                        "today_count": s["today_count"] or 0,
-                        "total_pnl": round(s["total_pnl"], 2),
-                        "wins": wins, "losses": s["losses"] or 0,
-                        "open": s["open_count"] or 0,
-                        "closed": closed,
-                        "win_rate": round(wins / closed * 100, 1) if closed > 0 else 0,
-                    }
-            live_data = None
-            try:
-                from src.strategy.intraday_tracker import get_live_summary
-                live_sum = get_live_summary()
-                if any(d.get("status") == "LIVE" for d in live_sum.values()):
-                    live_data = live_sum
-            except Exception:
-                pass
+            payload, live_data = await asyncio.to_thread(_read_stats)
             msg = {"type": "tick", "channels": payload,
                    "now": mc.now_ist().strftime("%Y-%m-%d %H:%M:%S IST")}
             if live_data:
@@ -136,16 +105,10 @@ async def _ws_ltp_loop():
             if not feed or not feed.connected:
                 continue
         try:
-            _ensure_db()
-            open_trades: list[dict] = []
-            for ch in ("oeh", "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "ch3", "pdhl", "orf", "aft", "crude", "paper"):
-                cf = _ch_filter(ch)
-                with db.get_conn() as conn:
-                    rows = conn.execute(
-                        f"SELECT id, price, qty, broker_key, channel FROM trades "
-                        f"WHERE {cf} AND status = 'OPEN' AND broker_key IS NOT NULL"
-                    ).fetchall()
-                    open_trades.extend(dict(r) for r in rows)
+            open_trades = await asyncio.to_thread(
+                _rows, f"""SELECT id, price, qty, broker_key, channel FROM trades
+                WHERE status='OPEN' AND broker_key IS NOT NULL AND ({_STREAM_FILTER})"""
+            )
             if not open_trades:
                 continue
             needed_keys = {t["broker_key"] for t in open_trades}
@@ -227,7 +190,48 @@ _CH_FILTERS = {
     "ch1f": f"({_CHANNEL_FILTER_BASE} AND (channel IS NULL OR channel = 'ch1') AND filter_score >= 50)",
     "crude": "(symbol LIKE 'CRUDEOIL%' AND channel = 'crude')",
     "paper": "(channel = 'paper')",
+    "cepe": "(channel = 'cepe')",
 }
+
+
+# Keep the existing stream channels and include all visible tabs.
+_STREAM_CHANNELS = ("oeh", "ch1", "ch2", "ch3", "crude", "paper", "cepe",
+                    "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "pdhl", "orf", "aft")
+_STREAM_FILTER = " OR ".join(
+    f"(COALESCE(channel,'ch1')='{ch}' AND {_CH_FILTERS[ch]})"
+    for ch in _STREAM_CHANNELS
+)
+
+
+def _read_stats():
+    today = mc.now_ist().date().isoformat()
+    rows = _rows(f"""
+        SELECT COALESCE(channel,'ch1') AS ch, COUNT(*) AS total,
+               SUM(status='OPEN') AS open, SUM(status LIKE 'CLOSED%') AS closed,
+               COUNT(CASE WHEN pnl>0 THEN 1 END) AS wins,
+               COUNT(CASE WHEN pnl<=0 THEN 1 END) AS losses,
+               COALESCE(SUM(pnl),0) AS total_pnl,
+               COALESCE(SUM(CASE WHEN ts>=? THEN pnl END),0) AS today_pnl,
+               SUM(ts>=?) AS today_count
+        FROM trades WHERE {_STREAM_FILTER} GROUP BY COALESCE(channel,'ch1')
+    """, (today, today))
+    payload = {ch: dict(total=0, open=0, closed=0, wins=0, losses=0,
+                        total_pnl=0, today_pnl=0, today_count=0, win_rate=0)
+               for ch in _STREAM_CHANNELS}
+    for row in rows:
+        row["win_rate"] = round(row["wins"] / row["closed"] * 100, 1) if row["closed"] else 0
+        for key in ("today_pnl", "total_pnl"):
+            row[key] = round(row[key], 2)
+        ch = row.pop("ch")
+        payload[ch] = row
+    try:
+        from src.strategy.intraday_tracker import get_live_summary
+        summary = get_live_summary()
+        if any(d.get("status") == "LIVE" for d in summary.values()):
+            return payload, summary
+    except Exception:
+        pass
+    return payload, None
 
 
 def _ch_filter(channel: str) -> str:
@@ -312,17 +316,20 @@ def api_stats(channel: str = "ch1") -> JSONResponse:
 
 
 @app.get("/api/all")
-def api_all(channel: str = "ch1") -> JSONResponse:
+def api_all(channel: str = "ch1", compact: bool = False) -> JSONResponse:
     """Combined stats + trades in one call to reduce round trips."""
-    cache_key = f"all:{channel}"
+    if channel not in _CH_FILTERS:
+        return JSONResponse({"error": "Unknown channel"}, status_code=400)
+    cache_key = f"all:{channel}:{compact}"
     now = _time.monotonic()
     cached = _api_cache.get(cache_key)
-    if cached and now - cached[0] < _API_CACHE_TTL:
+    if cached and now - cached[0] < 2:
         return JSONResponse(cached[1])
     _ensure_db()
     cf = _ch_filter(channel)
     today_iso = mc.now_ist().date().isoformat()
     with db.get_conn() as conn:
+        conn.execute("BEGIN")
         stats_row = conn.execute(f"""SELECT
             COUNT(*) AS total,
             SUM(CASE WHEN status='OPEN' THEN 1 ELSE 0 END) AS open_count,
@@ -343,11 +350,18 @@ def api_all(channel: str = "ch1") -> JSONResponse:
         pnl_series = [dict(r) for r in conn.execute(
             f"SELECT ts, pnl FROM trades WHERE {cf} AND pnl IS NOT NULL ORDER BY id"
         ).fetchall()]
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(trades)")}
+        exit_time = "ts_exit" if "ts_exit" in columns else "NULL"
+        fields = ("id, ts, symbol, side, qty, price, exit_price, pnl, mode, status, "
+                  f"stop_price, target_price, index_entry, broker_key, charges, {exit_time} AS exit_ts")
         trades = [dict(r) for r in conn.execute(
-            f"SELECT id, ts, symbol, side, qty, price, exit_price, pnl, mode, status, "
-            f"stop_price, target_price, index_entry, broker_key, charges "
-            f"FROM trades WHERE {cf} ORDER BY id DESC LIMIT 100"
-        ).fetchall()]
+            f"SELECT {fields} FROM trades WHERE {cf} ORDER BY id DESC LIMIT 100"
+        )]
+        if compact and s["open_count"] and sum(t["status"] == "OPEN" for t in trades) < s["open_count"]:
+            trades.extend(dict(r) for r in conn.execute(
+                f"SELECT {fields} FROM trades WHERE {cf} AND status='OPEN' AND id<? ORDER BY id DESC",
+                (trades[-1]["id"],)
+            ))
 
     closed = s["closed"] or 0
     wins = s["wins"] or 0
@@ -356,7 +370,8 @@ def api_all(channel: str = "ch1") -> JSONResponse:
     running = 0
     for r in pnl_series:
         running += r["pnl"]
-        cumulative.append({"ts": r["ts"], "pnl": r["pnl"], "cumulative": round(running, 2)})
+        cumulative.append(round(running, 2) if compact else
+                          {"ts": r["ts"], "pnl": r["pnl"], "cumulative": round(running, 2)})
 
     payload = {
         "stats": {
@@ -1000,7 +1015,7 @@ def index() -> str:
 
 
 _PAGE = r"""<!doctype html><html lang=en><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name=viewport content="width=device-width,initial-scale=1">
 <title>Trading Buddy</title>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#080b10">
@@ -1368,13 +1383,83 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   .hero-pnl .val{font-size:38px}
   .hero{margin:14px 16px}
 }
+/* Channel overview */
+:root, :root:not([data-theme=dark]){
+  --bg:#0b111b;--sf:#121c2a;--el:#1a2738;--bd:#263549;--tx:#f1f5fc;--mt:#a3b2c7;
+  --ac:#64e2c3;--gn:#53ddb2;--rd:#ff8093;--glass:var(--sf);--glass-bd:var(--bd);
+  --glow-gn:none;--glow-rd:none;--mn:ui-monospace,monospace;--sn:system-ui,sans-serif}
+.hdr,.tabs,.bnav,#overview *{animation:none;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none}
+.hdr{background:var(--bg);padding:15px max(16px,calc((100% - 1160px)/2))}
+.hdr-top{gap:10px;padding-right:164px}
+.hdr h1{background:none;-webkit-text-fill-color:var(--tx);white-space:nowrap;letter-spacing:-.6px}
+.hdr-time{font:12px var(--sn)}
+#feed-age:empty,#ltp-time:empty,.tab .ico,.hero:before,.chip:after{display:none}
+.bnav{top:12px;bottom:auto;left:auto;right:max(16px,calc((100% - 1160px)/2));width:146px;
+  padding:3px;border:1px solid var(--bd);border-radius:10px}
+.bnav button{font-size:12px;padding:7px;border-radius:7px}
+.bnav button.active{background:var(--el);color:var(--tx)}
+.bnav button.active:before{display:none}
+.tabs{margin:0 auto;max-width:1192px;padding:18px 16px 0;gap:8px;background:none;border:0}
+.tab{flex:1 0 94px;text-align:left;border:1px solid var(--bd);border-radius:12px;padding:10px 13px;
+  color:var(--tx);background:var(--sf);margin:0;transition:none;min-height:66px}
+.tab:hover,.trade-card:hover{border-color:#526982}
+.tab.active,.fpill.a{color:var(--ac);background:#12302f;border-color:#398876;box-shadow:none}
+.ws-badge{display:block;margin:4px 0 0;font-size:13px;opacity:1}
+#overview{max-width:1192px;padding:16px;display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+#overview>*{min-width:0;margin:0}
+#overview .sec,.hero,.chip{border:1px solid var(--bd);background:var(--sf);border-radius:15px;padding:18px}
+#overview .hero{background:linear-gradient(115deg,#16283a,var(--sf));padding:22px}
+.hero-pnl .label,.chip .cl{font-size:11px}
+.hero-pnl .val{font:700 clamp(28px,4vw,40px) var(--sn);letter-spacing:-1.5px}
+.hero-pnl .sub,.chip .cd,.tc-meta{font-size:12px}
+.hero-ring,.hero-ring canvas{width:92px;height:92px}
+.hero-ring .ring-sub{font-size:8px}
+#chips{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:0;overflow:visible}
+.chip{min-width:0;padding:12px}
+.chip .cv{font:650 clamp(15px,2vw,20px) var(--sn);letter-spacing:-.5px;overflow-wrap:anywhere}
+.sec-h{font-size:15px;text-transform:none;letter-spacing:-.2px;color:var(--tx);margin-bottom:14px}
+#equity .cw{border:0;padding:0;background:none}
+#cv{height:190px}
+#cvl{top:-33px;right:0;font-size:11px}
+#overview .empty{background:none;border:1px dashed var(--bd);padding:24px 8px;font-size:13px}
+#overview .trade-card{border-radius:0;border-width:1px 0 0;padding:14px 0;margin:0;cursor:pointer}
+.tc-icon.w,.tc-icon.l{box-shadow:none}
+.tc-sym,.tc-pnl{font:650 14px var(--sn)}
+.tc-item{font-size:12px}
+.fpill,#more{font:600 12px var(--sn);padding:8px 13px;cursor:pointer}
+#more{background:var(--el);color:var(--tx);width:100%;border:0;border-radius:8px}
+.ch3-bar{grid-column:1/-1}
+@media(min-width:850px){
+  #overview{grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);align-items:start}
+  #overview .hero{grid-column:1;grid-row:1;align-self:stretch}
+  #chips{grid-column:2;grid-row:1}
+  #equity,#positions{grid-column:1}
+  #overview{grid-template-rows:auto auto auto 1fr}
+  #overview:has(.ch3-bar[style*="flex"]){grid-template-rows:auto auto auto auto 1fr}
+  .ch3-bar{grid-row:2}
+  #history{grid-column:2;grid-row:2/span 3}
+  #overview:has(.ch3-bar[style*="flex"]) #history{grid-row:3/span 3}
+}
+@media(max-width:680px){
+  .hdr{padding:12px 14px}.hdr-top{padding:0;gap:6px;flex-wrap:wrap}
+  .hdr h1{font-size:16px}.hdr-time{font-size:11px}
+  .bnav{top:auto;bottom:0;left:0;right:0;width:auto;border-radius:0;padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
+  .bnav button{padding:10px}
+  #overview{padding:12px 12px 86px;gap:10px}
+  .tabs{padding:12px 12px 0;gap:6px}.tab{flex-basis:85px;padding:9px}
+  #overview .sec,#overview .hero{padding:14px}
+  .chip{padding:10px 8px}.chip .cl,.chip .cd{font-size:10px}
+  #cv{height:150px}.tc-sym{font-size:12px}
+}
+@media(max-width:420px){#chips{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head><body>
 
 <div class=hdr>
   <div class=hdr-top>
+    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#64e2c3"/><path d="M6 21l7-8 5 5 8-9m-7 0h7v7" fill="none" stroke="#10212a" stroke-width="2.6" stroke-linejoin="round"/></svg>
     <h1>Trading <span>Buddy</span></h1>
-    <div class="live-dot" id=sd></div>
-    <span class=hdr-time id=ck></span>
+    <div class="live-dot off" id=sd></div>
+    <span class=hdr-time id=ck role=status>Connecting…</span>
     <span id=feed-age class="feed-status"></span>
     <span id=ltp-time style="font-size:9px;color:var(--mt);margin-left:4px;font-family:var(--mn)"></span>
   </div>
@@ -1387,14 +1472,15 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   <button class="tab" onclick="switchCh('ch3')" id="tab-ch3"><span class=ico>BR</span> CH3</button>
   <button class="tab" onclick="switchCh('crude')" id="tab-crude"><span class=ico>🛢</span> CRUDE</button>
   <button class="tab" onclick="switchCh('paper')" id="tab-paper"><span class=ico>📝</span> PAPER</button>
+  <button class="tab" onclick="switchCh('cepe')" id="tab-cepe">CEPE</button>
 </div>
 
-<div class=wrap>
+<div class=wrap id=overview>
 
 <!-- Hero P&L -->
 <div class=hero>
   <div class=hero-pnl>
-    <div class=label>Today's P&L</div>
+    <div class=label><span id=channelName>OEH</span> · Today’s P&amp;L</div>
     <div class="val" id=hv>-</div>
     <div class=sub id=hs></div>
   </div>
@@ -1427,22 +1513,22 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 </div>
 
 <!-- Equity curve -->
-<div class=sec>
-  <div class=sec-h>Equity Curve</div>
+<div class=sec id=equity>
+  <div class=sec-h>Equity curve</div>
   <div class=cw><canvas id=cv></canvas><div class="cl-label" id=cvl></div></div>
 </div>
 
 <!-- Open positions -->
-<div class=sec>
-  <div class=sec-h>Open Positions <span class=badge id=oc>0</span></div>
+<div class=sec id=positions>
+  <div class=sec-h>Open positions <span class=badge id=oc>0</span></div>
   <div id=ow></div>
 </div>
 
 <!-- Trade history -->
-<div class=sec>
-  <div class=sec-h>Trades <span class=badge id=hc>0</span></div>
+<div class=sec id=history>
+  <div class=sec-h>Recent trades <span class=badge id=hc>0</span></div>
   <div class=fpills id=fb></div>
-  <div id=hw></div>
+  <div id=hw></div><button id=more hidden onclick="shown+=20;rH(AT)">Show more trades</button>
 </div>
 
 </div>
@@ -1584,17 +1670,17 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 
 <!-- Bottom nav -->
 <div class=bnav>
-  <button class=active id=nav-trades onclick="switchView('trades')"><span class=nav-ico>&#9776;</span>Trades</button>
-  <button id=nav-forex onclick="switchView('forex')"><span class=nav-ico>&#128177;</span>Forex</button>
+  <button class=active id=nav-trades onclick="switchView('trades')">Trades</button>
+  <button id=nav-forex onclick="switchView('forex')">Forex</button>
 </div>
 
 <script>
 const $=id=>document.getElementById(id);
 let AT=[],CF='all',LTP={},CH='oeh',VIEW='trades';
-let _loading=false,_abortCtrl=null,_scanCache=null,_scanCacheTs=0,_refreshTimer=null;
+let shown=20,_abortCtrl=null,_scanCache=null,_scanCacheTs=0,_refreshTimer=null;
 let _stratCache=null,_stratCacheTs=0,_stratFocus='kitchen_sink';
 let _stocksCache=null,_stocksCacheTs=0,_stocksFocus='ema20_rsi50';
-const REFRESH_MS=30000,SCAN_CACHE_MS=300000,STRAT_CACHE_MS=120000,STOCKS_CACHE_MS=120000;
+const REFRESH_MS=5000,SCAN_CACHE_MS=300000,STRAT_CACHE_MS=120000,STOCKS_CACHE_MS=120000;
 
 function _updateCh3Bar(enabled){
   const bar=$('ch3-bar'),lbl=$('ch3-label'),btn=$('ch3-btn');
@@ -1609,7 +1695,6 @@ async function loadCh3Status(){
 async function toggleCh3(){
   const btn=$('ch3-btn');if(btn)btn.textContent='…';
   try{const r=await fetch('/api/ch3/toggle',{method:'POST'});const d=await r.json();_updateCh3Bar(d.enabled)}catch(e){if(btn)btn.textContent='?'}}
-loadCh3Status();
 
 function _updateCrudeBar(enabled){
   const bar=$('crude-bar'),lbl=$('crude-label'),btn=$('crude-btn');
@@ -1624,49 +1709,53 @@ async function loadCrudeStatus(){
 async function toggleCrude(){
   const btn=$('crude-btn');if(btn)btn.textContent='…';
   try{const r=await fetch('/api/crude/toggle',{method:'POST'});const d=await r.json();_updateCrudeBar(d.enabled)}catch(e){if(btn)btn.textContent='?'}}
-loadCrudeStatus();
 
 // WebSocket — live push updates
-let _ws=null,_wsRetry=1000;
+let _ws=null,_wsRetry=1000,lastTick=0,lastLoad=0,lastPriceTick=0;
+const snapshots=new Map();
+function statusText(text,ok){
+  $('ck').textContent=text;
+  $('sd').className='live-dot'+(ok?'':' off');
+}
+function signature(s){
+  return [s.total,s.open,s.closed,s.today_count,s.today_pnl,s.total_pnl,s.wins].join('/');
+}
 function wsConnect(){
+  if(document.hidden||(_ws&&_ws.readyState<2))return;
   const proto=location.protocol==='https:'?'wss:':'ws:';
   _ws=new WebSocket(proto+'//'+location.host+'/ws');
-  _ws.onopen=()=>{_wsRetry=1000;$('sd').className='live-dot';
-    clearInterval(_refreshTimer);_refreshTimer=null};
-  _ws.onmessage=e=>{
+  const socket=_ws;
+  lastTick=Date.now();
+  socket.onopen=()=>{_wsRetry=1000};
+  socket.onmessage=e=>{
+    if(socket!==_ws||document.hidden)return;
     try{
       const d=JSON.parse(e.data);
       if(d.type==='tick'){
-        if(d.live_strategies&&CH==='strat'){
-          renderLive({summary:d.live_strategies,positions:[]});
-        }
-        if(d.channels&&d.channels[CH]&&CH!=='strat'&&CH!=='stocks'){
-        const s=d.channels[CH];
-        $('ck').textContent=d.now;
-        $('hv').textContent=inr(s.today_pnl);
-        $('hv').className='val '+(s.today_pnl>=0?'pos':'neg');
-        $('hs').textContent=s.today_count+' trades today | Total: '+inr(s.total_pnl);
-        const wr=s.closed>0?s.win_rate:0;
-        $('rp').textContent=s.closed>0?Math.round(wr)+'%':'--';
-        $('rp').className='ring-pct '+(wr>=50?'pos':'neg');
-        for(const[ch,cs]of Object.entries(d.channels)){
+        lastTick=Date.now();
+        if(d.live_strategies&&CH==='strat')renderLive({summary:d.live_strategies,positions:[]});
+        if(VIEW!=='trades')return;
+        for(const [ch,s] of Object.entries(d.channels)){
           const tab=$('tab-'+ch);
-          if(tab){
-            const badge=tab.querySelector('.ws-badge');
-            const pnl=cs.today_pnl;
-            const txt=(pnl>=0?'+':'')+'₹'+Math.abs(Math.round(pnl)).toLocaleString('en-IN');
-            if(badge){badge.textContent=txt;badge.className='ws-badge '+(pnl>=0?'pos':'neg')}
-            else{const sp=document.createElement('span');sp.className='ws-badge '+(pnl>=0?'pos':'neg');sp.textContent=txt;tab.appendChild(sp)}
+          if(!tab)continue;
+          let badge=tab.querySelector('.ws-badge');
+          if(!badge){badge=document.createElement('span');tab.appendChild(badge)}
+          const value=inr(s.today_pnl);
+          if(badge.textContent!==value){
+            badge.textContent=value;
+            badge.className='ws-badge '+pc(s.today_pnl);
           }
         }
-        }
+        const current=snapshots.get(CH),next=d.channels[CH];
+        if(next&&(!current||signature(next)!==signature(current.stats)))load();
+        else if(current&&lastLoad)statusText('Synced '+d.now.slice(11),true);
       }
       // Live LTP updates — 1/sec from Upstox WebSocket feed
       if(d.type==='tick_ltp'&&d.ltp){
         const lt=$('ltp-time');if(lt)lt.textContent=d.now;
         const fa=$('feed-age');if(fa){fa.textContent=d.feed_age<3?'LIVE':'⚠ '+d.feed_age.toFixed(0)+'s';fa.className='feed-status '+(d.feed_age<3?'live':'stale')}
         for(const[tid,info]of Object.entries(d.ltp)){
-          LTP[tid]=info.ltp;
+          lastPriceTick=Date.now();LTP[tid]=info.ltp;
           // Update open position cards in-place
           const card=document.querySelector('[data-tid="'+tid+'"]');
           if(card){
@@ -1683,14 +1772,14 @@ function wsConnect(){
       }
     }catch(err){}
   };
-  _ws.onclose=()=>{
-    $('sd').className='live-dot off';
-    setTimeout(wsConnect,Math.min(_wsRetry,10000));_wsRetry*=2;
-    if(!_refreshTimer)startRefresh();
+  socket.onclose=()=>{
+    if(socket!==_ws)return;
+    statusText('Reconnecting…',false);
+    if(!document.hidden)setTimeout(wsConnect,Math.min(_wsRetry,10000));
+    _wsRetry=Math.min(_wsRetry*2,10000);
   };
-  _ws.onerror=()=>{_ws.close()};
+  socket.onerror=()=>socket.close();
 }
-wsConnect();
 
 function inr(v){if(v==null||isNaN(v))return'-';return(v<0?'-':'+')+'₹'+Math.abs(Math.round(v)).toLocaleString('en-IN')}
 function inr0(v){if(v==null||isNaN(v))return'-';return'₹'+Math.abs(Math.round(v)).toLocaleString('en-IN')}
@@ -1720,7 +1809,7 @@ function switchView(v){
   document.querySelector('.chips').style.display='';
   document.querySelector('.wrap:not(#stratView):not(#stocksView):not(#forexView)').style.display='';
   if(v==='scan'){switchCh('ch5')}
-  else{switchCh(CH)}
+  else{load()}
 }
 
 function rHero(s){
@@ -1737,7 +1826,7 @@ function rRing(s){
   const gn=cs.getPropertyValue('--gn').trim(),rd=cs.getPropertyValue('--rd').trim();
   const bd=cs.getPropertyValue('--bd').trim();
   const wr=s.closed>0?s.wins/s.closed:0;
-  const cx=80,cy=80,r=34,lw=6;
+  const cx=80,cy=80,r=70,lw=10;
   x.beginPath();x.arc(cx,cy,r,0,Math.PI*2);x.strokeStyle=bd;x.lineWidth=lw;x.stroke();
   if(s.closed>0){
     const start=-Math.PI/2,wEnd=start+wr*Math.PI*2;
@@ -1766,9 +1855,13 @@ function rC(curve){
   const c=$('cv'),x=c.getContext('2d'),dp=devicePixelRatio||1,r=c.getBoundingClientRect();
   c.width=r.width*dp;c.height=r.height*dp;x.scale(dp,dp);
   const W=r.width,H=r.height;
-  if(!curve||curve.length<2){x.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--mt');x.font='11px system-ui';x.textAlign='center';x.fillText('Waiting for closed trades',W/2,H/2);return}
-  const V=curve.map(c=>c.cumulative),mn=Math.min(0,...V),mx=Math.max(0,...V),rg=mx-mn||1;
-  const p={t:12,b:20,l:40,r:8},cw=W-p.l-p.r,ch=H-p.t-p.b;
+  $('cvl').textContent='';
+  if(!curve||!curve.length){x.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--mt');x.font='11px system-ui';x.textAlign='center';x.fillText('Waiting for closed trades',W/2,H/2);return}
+  const V=[0,...curve];
+  let mn=0,mx=0;
+  for(const value of V){mn=Math.min(mn,value);mx=Math.max(mx,value)}
+  const rg=mx-mn||1;
+  const p={t:12,b:12,l:58,r:8},cw=W-p.l-p.r,ch=H-p.t-p.b;
   const X=i=>p.l+(i/(V.length-1))*cw,Y=v=>p.t+ch-(((v-mn)/rg)*ch);
   const cs=getComputedStyle(document.documentElement);
   const gn=cs.getPropertyValue('--gn').trim(),rd=cs.getPropertyValue('--rd').trim();
@@ -1776,7 +1869,7 @@ function rC(curve){
   const lv=V[V.length-1],lc=lv>=0?gn:rd;
   x.strokeStyle=bd;x.lineWidth=.5;
   for(let i=0;i<=3;i++){const yy=p.t+(ch/3)*i;x.beginPath();x.moveTo(p.l,yy);x.lineTo(W-p.r,yy);x.stroke();
-    x.fillStyle=mt;x.font='9px var(--mn)';x.textAlign='right';x.fillText(Math.round(mx-((mx-mn)/3)*i).toLocaleString('en-IN'),p.l-4,yy+3)}
+    x.fillStyle=mt;x.font='11px monospace';x.textAlign='right';x.fillText(Math.round(mx-((mx-mn)/3)*i).toLocaleString('en-IN'),p.l-4,yy+3)}
   if(mn<0&&mx>0){x.strokeStyle=mt;x.lineWidth=.8;x.setLineDash([3,3]);x.beginPath();x.moveTo(p.l,Y(0));x.lineTo(W-p.r,Y(0));x.stroke();x.setLineDash([])}
   x.beginPath();x.moveTo(X(0),Y(0));for(let i=0;i<V.length;i++)x.lineTo(X(i),Y(V[i]));x.lineTo(X(V.length-1),Y(0));x.closePath();
   const g=x.createLinearGradient(0,p.t,0,H-p.b);g.addColorStop(0,lc+'40');g.addColorStop(1,lc+'05');x.fillStyle=g;x.fill();
@@ -1836,8 +1929,9 @@ function rH(T){
   $('fb').innerHTML=[
     {k:'all',t:'All '+C.length},{k:'w',t:'Wins '+w},{k:'l',t:'Losses '+l}
   ].map(f=>'<div class="fpill '+(CF===f.k?'a':'')+'" onclick="sF(\''+f.k+'\')">'+f.t+'</div>').join('');
+  $('more').hidden=F.length<=shown;
   if(!F.length){$('hw').innerHTML='<div class=empty>No trades yet</div>';return}
-  $('hw').innerHTML=F.map(t=>{
+  $('hw').innerHTML=F.slice(0,shown).map(t=>{
     const isW=t.pnl>0;
     const ex=exitLabel(t.status);
     const entryP=t.price!=null?t.price.toFixed(2):'-';
@@ -1846,7 +1940,7 @@ function rH(T){
     const tgtP=t.target_price!=null?t.target_price.toFixed(2):'-';
     const ch=t.charges!=null?'₹'+Math.abs(Math.round(t.charges)).toLocaleString('en-IN'):'-';
     const netPnl=t.pnl!=null&&t.charges!=null?t.pnl-t.charges:t.pnl;
-    return '<div class=trade-card onclick="togCard(this)">'+
+    return '<div class=trade-card data-trade="'+t.id+'" tabindex=0 role=button onkeydown="if(event.key===&quot;Enter&quot;)togCard(this)" onclick="togCard(this)">'+
       '<div class=tc-top>'+
         '<div class="tc-icon '+(isW?'w':'l')+'">'+(isW?'W':'L')+'</div>'+
         '<div class=tc-body><div class=tc-sym>'+t.symbol+'</div>'+
@@ -1857,7 +1951,7 @@ function rH(T){
         '<div class=tc-grid>'+
           '<div class=tc-item>Entry <b>'+entryP+'</b></div>'+
           '<div class=tc-item>Exit <b>'+exitP+'</b></div>'+
-          '<div class=tc-item>Duration <b>'+dur(t.ts,t.exit_ts||t.ts)+'</b></div>'+
+          '<div class=tc-item>Duration <b>'+dur(t.ts,t.exit_ts)+'</b></div>'+
           '<div class=tc-item>SL <b>'+slP+'</b></div>'+
           '<div class=tc-item>TGT <b>'+tgtP+'</b></div>'+
           '<div class=tc-item>Qty <b>'+t.qty+'</b></div>'+
@@ -1871,10 +1965,16 @@ function rH(T){
   }).join('');
 }
 
-function sF(f){CF=f;rH(AT)}
+function sF(f){shown=20;CF=f;rH(AT)}
 
 function switchCh(ch){
   if(ch===CH)return;
+  _abortCtrl?.abort();_abortCtrl=null;
+  $('channelName').textContent=ch.toUpperCase();
+  $('fb').replaceChildren();$('more').hidden=true;shown=20;
+  $('ring').getContext('2d').clearRect(0,0,500,500);
+  if(ch==='ch3')loadCh3Status();
+  if(ch==='crude')loadCrudeStatus();
   CH=ch;CF='all';LTP={};AT=[];
   document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
   $('tab-'+ch).classList.add('active');
@@ -1897,7 +1997,10 @@ function switchCh(ch){
   $('rp').textContent='--';$('rp').className='ring-pct';
   $('chips').innerHTML='';$('ow').innerHTML='';$('hw').innerHTML='';
   $('oc').textContent='0';$('hc').textContent='0';
-  rC([]);
+  const cached=snapshots.get(ch);
+  if(cached)paint(cached);
+  else rC([]);
+  statusText(cached?'Updating…':'Loading…',false);
   load();
 }
 
@@ -2438,45 +2541,73 @@ async function focusStock(s){
   }
 }
 
+function paint(data){
+  const s=data.stats;
+  AT=data.trades;
+  rHero(s);rRing(s);rChips(s);rC(s.pnl_curve);rH(AT);rO(AT);
+}
+new ResizeObserver(()=>{
+  if(VIEW==='trades')rC(snapshots.get(CH)?.stats.pnl_curve);
+}).observe($('cv'));
+
 async function load(){
+  if(document.hidden||VIEW!=='trades'||_abortCtrl)return;
   if(CH==='strat'){loadStrat();return}
   if(CH==='stocks'){loadStocks();return}
-  if(_abortCtrl)_abortCtrl.abort();
-  _abortCtrl=new AbortController();
-  const sig=_abortCtrl.signal;
-  const ch=CH;
+  const ch=CH,ctrl=new AbortController();
+  _abortCtrl=ctrl;
+  const timer=setTimeout(()=>ctrl.abort(),8000);
   try{
-    const url='/api/all?channel='+ch;
-    const resp=await fetch(url,{signal:sig});
-    if(ch!==CH)return;
-    const d=await resp.json();
-    if(!d||!d.stats){
-      $('hv').textContent='No data';$('hv').className='val';
-      $('hs').textContent='No data for this channel';
-      $('chips').innerHTML='';$('ow').innerHTML='';$('hw').innerHTML='';
-      rC([]);return;
+    const response=await fetch('/api/all?compact=true&channel='+ch,{signal:ctrl.signal});
+    if(!response.ok)throw Error(response.status);
+    const data=await response.json();
+    if(_abortCtrl!==ctrl||ch!==CH)return;
+    const old=snapshots.get(ch);
+    snapshots.set(ch,data);
+    lastLoad=Date.now();
+    statusText('Updated '+data.stats.now.slice(11),true);
+    if(!old||signature(old.stats)!==signature(data.stats)||
+       old.stats.total_charges!==data.stats.total_charges||
+       JSON.stringify(old.trades)!==JSON.stringify(data.trades)){
+      const expanded=[...document.querySelectorAll('#hw .expanded')].map(el=>el.dataset.trade);
+      paint(data);
+      for(const id of expanded)$('hw').querySelector('[data-trade="'+id+'"]')?.classList.add('expanded');
     }
-    const s=d.stats,t=d.trades||[];
-    AT=t;$('ck').textContent=s.now;$('sd').className='live-dot';
-    rHero(s);rRing(s);rChips(s);rC(s.pnl_curve);rH(t);
-    rO(t);
-    fetch('/api/ltp?channel='+ch,{signal:sig}).then(r=>r.json()).then(ltp=>{if(!ltp.error&&ch===CH){LTP=ltp;rO(t)}}).catch(()=>{});
-  }catch(e){if(e.name!=='AbortError'){$('sd').className='live-dot off';
-    $('hv').textContent='Error';$('hs').textContent=String(e)}}
+    if(data.stats.open&&(!lastPriceTick||Date.now()-lastPriceTick>4000||AT.some(t=>t.status==='OPEN'&&LTP[t.id]==null))){
+      fetch('/api/ltp?channel='+ch,{signal:AbortSignal.timeout(8000)})
+        .then(r=>r.json()).then(prices=>{
+          if(!prices.error&&snapshots.get(ch)===data&&ch===CH){
+            Object.assign(LTP,prices);rO(AT);
+          }
+        }).catch(()=>{});
+    }
+  }catch(error){
+    if(_abortCtrl!==ctrl)return;
+    lastLoad=0;
+    statusText('Offline · retrying',false);
+    if(!snapshots.has(ch))$('hs').textContent='Could not load trades. Retrying…';
+  }finally{
+    clearTimeout(timer);
+    if(_abortCtrl===ctrl)_abortCtrl=null;
+  }
 }
 
-function startRefresh(){
+function resume(){
   clearInterval(_refreshTimer);
-  _refreshTimer=setInterval(load,REFRESH_MS);
+  if(document.hidden){
+    _abortCtrl?.abort();_abortCtrl=null;
+    _ws?.close();_ws=null;
+    return;
+  }
+  load();wsConnect();
+  _refreshTimer=setInterval(()=>{
+    const stale=Date.now()-lastTick>12000;
+    if(stale){_ws?.close();_ws=null;wsConnect()}
+    if(stale||_ws?.readyState!==1||Date.now()-lastLoad>=(AT.some(t=>t.status==='OPEN')?5000:30000))load();
+  },REFRESH_MS);
 }
-
-// Pause refresh when tab is hidden
-document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){clearInterval(_refreshTimer)}
-  else{load();startRefresh()}
-});
-
-load();startRefresh();
+document.addEventListener('visibilitychange',resume);
+resume();
 
 // ── Forex Paper Trading ──────────────────────────────────────────────
 let _fxTimer=null;
