@@ -1466,8 +1466,7 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 </div>
 
 <div class=tabs id=tabbar>
-  <button class="tab active" onclick="switchCh('oeh')" id="tab-oeh"><span class=ico>O</span> OEH</button>
-  <button class="tab" onclick="switchCh('ch1')" id="tab-ch1"><span class=ico>DT</span> CH1</button>
+  <button class="tab active" onclick="switchCh('ch1')" id="tab-ch1"><span class=ico>DT</span> CH1</button>
   <button class="tab" onclick="switchCh('ch2')" id="tab-ch2"><span class=ico>SG</span> CH2</button>
   <button class="tab" onclick="switchCh('ch3')" id="tab-ch3"><span class=ico>BR</span> CH3</button>
   <button class="tab" onclick="switchCh('crude')" id="tab-crude"><span class=ico>🛢</span> CRUDE</button>
@@ -1480,7 +1479,7 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 <!-- Hero P&L -->
 <div class=hero>
   <div class=hero-pnl>
-    <div class=label><span id=channelName>OEH</span> · Today’s P&amp;L</div>
+    <div class=label><span id=channelName>CH1</span> · Today’s P&amp;L</div>
     <div class="val" id=hv>-</div>
     <div class=sub id=hs></div>
   </div>
@@ -1676,7 +1675,7 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 
 <script>
 const $=id=>document.getElementById(id);
-let AT=[],CF='all',LTP={},CH='oeh',VIEW='trades';
+let AT=[],CF='all',LTP={},CH='ch1',VIEW='trades';
 let shown=20,_abortCtrl=null,_scanCache=null,_scanCacheTs=0,_refreshTimer=null;
 let _stratCache=null,_stratCacheTs=0,_stratFocus='kitchen_sink';
 let _stocksCache=null,_stocksCacheTs=0,_stocksFocus='ema20_rsi50';
