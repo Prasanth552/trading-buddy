@@ -241,18 +241,24 @@ def _execute_signal(sig: ParsedSignal, msg_text: str) -> dict:
 
         ikey = inst.get("instrument_key", "")
 
-        try:
-            from src.broker.upstox_data import UpstoxData
-            ud = UpstoxData()
-            ltp_data = ud._get("/v2/market-quote/ltp",
-                               params={"instrument_key": ikey}).get("data", {})
-            ltp = None
-            for item in ltp_data.values():
-                ltp = item.get("last_price")
-                break
-        except Exception as e:
-            log.warning("LTP fetch failed: %s", e)
-            return {"placed": False, "reason": f"LTP fetch failed: {e}"}
+        from src.broker.upstox_data import UpstoxData
+        ud = UpstoxData()
+        ltp = None
+        for attempt in range(3):
+            try:
+                ltp_data = ud._get("/v2/market-quote/ltp",
+                                   params={"instrument_key": ikey}).get("data", {})
+                for item in ltp_data.values():
+                    ltp = item.get("last_price")
+                    break
+                if ltp:
+                    break
+            except Exception as e:
+                log.warning("LTP fetch attempt %d failed: %s", attempt + 1, e)
+                if attempt < 2:
+                    import time; time.sleep(3)
+        if not ltp:
+            return {"placed": False, "reason": "LTP fetch failed after 3 attempts"}
 
         if not ltp:
             return {"placed": False, "reason": "No LTP available"}
@@ -273,8 +279,8 @@ def _execute_signal(sig: ParsedSignal, msg_text: str) -> dict:
             conn.execute(
                 """INSERT INTO trades
                 (symbol, price, qty, stop_price, target_price, targets_remaining,
-                 status, broker_key, channel, ts)
-                VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, 'paper', ?)""",
+                 status, side, broker_key, channel, ts)
+                VALUES (?, ?, ?, ?, ?, ?, 'OPEN', 'BUY', ?, 'paper', ?)""",
                 (sym_display, entry_price, qty, sig.stop_loss,
                  sig.targets[0], targets_remaining, ikey, now_str)
             )
@@ -306,8 +312,16 @@ async def _monitor_positions():
             keys = {r["broker_key"]: dict(r) for r in rows}
             from src.broker.upstox_data import UpstoxData
             ud = UpstoxData()
-            ltp_data = ud._get("/v2/market-quote/ltp",
-                               params={"instrument_key": ",".join(keys)}).get("data", {})
+            ltp_data = {}
+            for attempt in range(3):
+                try:
+                    ltp_data = ud._get("/v2/market-quote/ltp",
+                                       params={"instrument_key": ",".join(keys)}).get("data", {})
+                    if ltp_data:
+                        break
+                except Exception as e:
+                    log.warning("Monitor LTP attempt %d failed: %s", attempt + 1, e)
+                    await asyncio.sleep(3)
 
             if not ltp_data:
                 continue
