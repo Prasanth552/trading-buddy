@@ -2046,7 +2046,25 @@ def _execute_and_notify(sig: ParsedSignal, channel: str, ch_label: str, override
     filter_score = None
     try:
         from src.signals.smart_filter import evaluate_signal
-        filt = evaluate_signal(sig.symbol, sig.option_type, channel, sig.trigger_price)
+        # CH2 is latency-sensitive: smart-filter market/news calls must never
+        # hold a Telegram signal for minutes when Upstox is slow or rate-limited.
+        # Run the optional score with a short deadline and execute on timeout.
+        if channel == "ch2":
+            from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+            timeout_s = float(os.getenv("CH2_FILTER_TIMEOUT_SEC", "5"))
+            pool = ThreadPoolExecutor(max_workers=1)
+            future = pool.submit(evaluate_signal, sig.symbol, sig.option_type,
+                                 channel, sig.trigger_price)
+            try:
+                filt = future.result(timeout=max(0.5, timeout_s))
+            except FutureTimeout:
+                log.warning("[CH2] Smart filter timed out after %.1fs; executing signal", timeout_s)
+                filt = None
+            finally:
+                # Do not wait for a stuck network call; the signal must proceed.
+                pool.shutdown(wait=False, cancel_futures=True)
+        else:
+            filt = evaluate_signal(sig.symbol, sig.option_type, channel, sig.trigger_price)
         filter_score = filt.score
         log.info("[%s] FILTER: score=%d action=%s reasons=%s",
                  ch_label, filt.score, filt.action, filt.reasons)
@@ -6492,9 +6510,10 @@ async def start_listener() -> None:
 
     # Stale-stream health check — detect dead Telethon update streams and restart.
     _health_restart_count = [0]
+    _health_ping_ok = [0.0]  # last successful ping time
     async def _health_check():
         while True:
-            await asyncio.sleep(20)
+            await asyncio.sleep(30)
             now = _time.time()
             silence = now - _last_msg_time[0]
             try:
@@ -6503,7 +6522,8 @@ async def start_listener() -> None:
                     await client.connect()
                     log.info("[HEALTH] Reconnected (was disconnected)")
                     _last_msg_time[0] = _time.time()
-                elif silence > 120:
+                elif silence > 600:
+                    # 10 minutes without ANY message — stream is definitely dead
                     ist_now = mc.now_ist()
                     if 9 <= ist_now.hour < 16:
                         _health_restart_count[0] += 1
@@ -6514,9 +6534,12 @@ async def start_listener() -> None:
                         await asyncio.sleep(1)
                         import sys
                         sys.exit(1)
-                elif silence > 60:
-                    await client.get_me()
-                    log.debug("[HEALTH] Ping OK (silence=%.0fs)", silence)
+                elif silence > 90:
+                    # Ping to verify connection is alive — reset timer on success
+                    me = await client.get_me()
+                    _health_ping_ok[0] = _time.time()
+                    _last_msg_time[0] = _time.time()  # ping success = stream alive
+                    log.debug("[HEALTH] Ping OK (silence was %.0fs, reset)", silence)
             except Exception as exc:
                 log.warning("[HEALTH] Check failed (%s) — reconnecting...", exc)
                 try:
@@ -6524,7 +6547,7 @@ async def start_listener() -> None:
                     _last_msg_time[0] = _time.time()
                     log.info("[HEALTH] Reconnected after failure")
                 except Exception as exc2:
-                    log.error("[HEALTH] Reconnect failed: %s — will retry in 20s", exc2)
+                    log.error("[HEALTH] Reconnect failed: %s — will retry in 30s", exc2)
 
     # Register on_signal on VIP client too (same handler, different Telegram account)
     if vip_client and _vip_connected:
@@ -6544,6 +6567,44 @@ async def start_listener() -> None:
         # CH3 runs in its own service (ch3_listener.py)
         log.info("Listening for signals: %s ...", channels_str)
         print(f"Listening for signals: {channels_str} ... (Ctrl-C to stop)")
+
+        # Catch up on missed messages from the last 5 minutes (covers restart gaps)
+        try:
+            from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+            cutoff = _dt.now(_tz.utc) - _td(minutes=5)
+            ist_now = mc.now_ist()
+            if 9 <= ist_now.hour < 16:
+                catchup_count = 0
+                for ch_entity_id in listen_channels:
+                    try:
+                        entity = await client.get_entity(ch_entity_id)
+                        recent = []
+                        async for msg in client.iter_messages(entity, limit=20):
+                            if msg.date and msg.date.replace(tzinfo=_tz.utc) < cutoff:
+                                break
+                            if msg.text and msg.text.strip():
+                                recent.append(msg)
+                        # Replay in chronological order (oldest first)
+                        for msg in reversed(recent):
+                            catchup_count += 1
+                            log.info("[CATCHUP] Replaying msg id=%s from %s: %.80s",
+                                     msg.id, msg.date.strftime("%H:%M:%S"), msg.text.replace('\n', ' '))
+                            # Telethon Message has .message (alias for .text), .chat_id, .id, .reply_to
+                            # on_signal accesses event.message.text — Message.message is itself,
+                            # so we wrap it: set msg.message = msg (Message already has .text, .id, .reply_to)
+                            class _CatchupEvent:
+                                def __init__(self, m):
+                                    self.message = m
+                                    self.chat_id = m.chat_id
+                            await on_signal(_CatchupEvent(msg))
+                    except Exception as exc:
+                        log.warning("[CATCHUP] Failed for channel %s: %s", ch_entity_id, exc)
+                if catchup_count:
+                    log.info("[CATCHUP] Replayed %d messages from last 5 minutes", catchup_count)
+                else:
+                    log.info("[CATCHUP] No recent messages to replay")
+        except Exception as exc:
+            log.warning("[CATCHUP] Catch-up failed: %s", exc)
 
         # Run both clients concurrently if VIP is connected
         if vip_client and _vip_connected:
