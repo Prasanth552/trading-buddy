@@ -32,7 +32,7 @@ def fetch(folder, day, instruments):
     client = env["FYERS_CLIENT_ID"]
     token = env.get("FYERS_ACCESS_TOKEN")
     if not token:
-        code = getpass("FYERS authorization code or redirect URL: ").strip()
+        code = env.get("FYERS_AUTH_CODE") or getpass("FYERS authorization code or redirect URL: ").strip()
         if "?" in code:
             code = parse_qs(urlparse(code).query)["auth_code"][0]
         digest = hashlib.sha256(f"{client}:{env['FYERS_SECRET_KEY']}".encode()).hexdigest()
@@ -61,7 +61,22 @@ def fetch(folder, day, instruments):
             bars = data.get("candles")
             if not bars:
                 raise RuntimeError(f"{symbol}: FYERS returned no bars ({data.get('code')})")
+            # FYERS may concatenate repeated session blocks for some symbols.
+            # Keep one bar per timestamp, preferring the row with volume.
+            dedup = {}
+            for bar in bars:
+                old = dedup.get(bar[0])
+                if old is None or (bar[5] or 0) > (old[5] or 0):
+                    dedup[bar[0]] = bar
+            bars = sorted(dedup.values(), key=lambda bar: bar[0])
             path.write_text(json.dumps(bars))
+        if path.exists():
+            dedup = {}
+            for bar in bars:
+                old = dedup.get(bar[0])
+                if old is None or (bar[5] or 0) > (old[5] or 0):
+                    dedup[bar[0]] = bar
+            bars = sorted(dedup.values(), key=lambda bar: bar[0])
         result[row["instrument_key"]] = bars
     return result
 
