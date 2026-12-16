@@ -155,3 +155,9 @@ class PaperTests(unittest.TestCase):
         self.tick(5.26)
         self.assertEqual(self.rows("ch1_calls")[0]["reason"], "kill_switch")
         self.assertEqual(self.rows()[0]["status"], "OPEN")
+
+    def test_bharat_forge_alias_requires_exact_strike(self):
+        call = parse("BUY BHARATFORGE 1940 CE ABOVE 85 SL 77 TARGET 90 95")
+        contract = (self.now.date(), "NSE_FO|76162", 1)
+        index = {("BHARATFORG", 1940.0, "CE"): [contract]}
+        self.assertEqual(bot.resolve(call, index), contract)
