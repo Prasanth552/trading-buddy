@@ -309,7 +309,7 @@ def api_stats(channel: str = "ch1") -> JSONResponse:
         "worst_trade": round(s["worst"], 2), "avg_pnl": round(s["avg_pnl"], 2),
         "today_pnl": round(s["today_pnl"], 2), "today_count": s["today_count"] or 0,
         "total_charges": round(s["total_charges"], 2), "today_charges": round(s["today_charges"], 2),
-        "capital": 100000, "utilized": round(s["utilized"], 2),
+        "capital": config.CH1_CAPITAL if channel == "ch1" else 100000, "utilized": round(s["utilized"], 2),
         "pnl_curve": cumulative,
         "now": mc.now_ist().strftime("%Y-%m-%d %H:%M:%S IST"),
     })
@@ -381,7 +381,7 @@ def api_all(channel: str = "ch1", compact: bool = False) -> JSONResponse:
             "worst_trade": round(s["worst"], 2), "avg_pnl": round(s["avg_pnl"], 2),
             "today_pnl": round(s["today_pnl"], 2), "today_count": s["today_count"] or 0,
             "total_charges": round(s["total_charges"], 2), "today_charges": round(s["today_charges"], 2),
-            "capital": 100000, "utilized": round(s["utilized"], 2),
+            "capital": config.CH1_CAPITAL if channel == "ch1" else 100000, "utilized": round(s["utilized"], 2),
             "pnl_curve": cumulative,
             "now": mc.now_ist().strftime("%Y-%m-%d %H:%M:%S IST"),
         },
