@@ -333,6 +333,7 @@ UPSTOX_INDEX_KEYS: dict[str, str] = {
 }
 # Our timeframe labels -> Upstox v3 historical (unit, interval).
 UPSTOX_INTERVALS: dict[str, tuple] = {
+    "3minute": ("minutes", 3),
     "1minute": ("minutes", 1), "15minute": ("minutes", 15), "5minute": ("minutes", 5), "day": ("days", 1),
 }
 
