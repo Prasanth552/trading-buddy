@@ -263,10 +263,14 @@ def _execute_signal(sig: ParsedSignal, msg_text: str) -> dict:
         if not ltp:
             return {"placed": False, "reason": "No LTP available"}
 
-        tolerance = sig.entry_high * 0.05
-        if ltp > sig.entry_high + tolerance:
-            log.info("LTP %.2f above entry range %.0f-%.0f", ltp, sig.entry_low, sig.entry_high)
-            return {"placed": False, "reason": f"LTP {ltp:.2f} above entry range"}
+        # This channel is intentionally momentum-oriented.  Do not discard a
+        # valid call when its premium has already moved beyond the advertised
+        # entry band; enter at the current quote and retain the channel SL and
+        # targets.  The late-entry marker makes the decision visible in logs.
+        late_entry = ltp > sig.entry_high
+        if late_entry:
+            log.info("LATE ENTRY: LTP %.2f above entry range %.0f-%.0f; taking current quote",
+                     ltp, sig.entry_low, sig.entry_high)
 
         entry_price = ltp
         qty = lot_size
@@ -288,7 +292,7 @@ def _execute_signal(sig: ParsedSignal, msg_text: str) -> dict:
         log.info("PAPER TRADE: %s entry=%.2f SL=%.0f TGT=%.0f qty=%d",
                  sym_display, entry_price, sig.stop_loss, sig.targets[0], qty)
 
-        return {"placed": True, "entry": entry_price, "qty": qty}
+        return {"placed": True, "entry": entry_price, "qty": qty, "late_entry": late_entry}
 
 
 # ---------------------------------------------------------------------------
