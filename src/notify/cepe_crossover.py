@@ -29,7 +29,6 @@ log = get_logger("cepe_crossover")
 IST = ZoneInfo(config.TIMEZONE)
 
 CHANNEL = "cepe"
-LOT_SIZE = 75
 BASE_LOTS = 1
 TRAIL_PCT = 6
 TF_MIN = 3
@@ -176,7 +175,10 @@ class CepeStrategy:
             log.error("Cannot find CE/PE instruments for strike %s expiry %s", self.atm_strike, expiry)
             return False
 
-        log.info("Spot close %.2f, instrument lot %s", spot_c, ce_inst["lot_size"])
+        self.lot_size = int(ce_inst["lot_size"])
+        if self.lot_size <= 0 or self.lot_size != int(pe_inst["lot_size"]):
+            raise ValueError("Invalid CE/PE lot sizes")
+        log.info("Spot close %.2f, instrument lot %s", spot_c, self.lot_size)
         self.ce_key = ce_inst["instrument_key"]
         self.pe_key = pe_inst["instrument_key"]
         self.ce_symbol = ce_inst.get("trading_symbol", f"NIFTY {self.atm_strike} CE")
@@ -330,7 +332,7 @@ class CepeStrategy:
                     "ts": ts_str,
                     "symbol": symbol,
                     "side": "BUY",
-                    "qty": lots * LOT_SIZE,
+                    "qty": lots * self.lot_size,
                     "price": entry_price,
                     "order_id": f"SIM-CEPE-{int(_time.time())}",
                     "mode": "PAPER",
@@ -361,7 +363,7 @@ class CepeStrategy:
 
         if self.trade.sl_breached:
             if oc and oc.h >= self.trade.opp_upper:
-                self._exit_trade("SL+CONF", self.trade.sl)
+                self._exit_trade("SL+CONF", c.c)
                 return
             if c.c > self.trade.sl:
                 self.trade.sl_breached = False
@@ -372,7 +374,7 @@ class CepeStrategy:
             self.trade.sl_breached = True
             log.info("  %s SL HIT %.2f (low=%.2f)", c.ts.strftime("%H:%M"), self.trade.sl, c.l)
             if oc and oc.h >= self.trade.opp_upper:
-                self._exit_trade("SL+CONF", self.trade.sl)
+                self._exit_trade("SL+CONF", c.c)
                 return
             return
 
@@ -394,8 +396,8 @@ class CepeStrategy:
         if exit_price is None:
             exit_price = buy_bars[-1].c if buy_bars else self.trade.entry_price
 
-        pnl = round((exit_price - self.trade.entry_price) * LOT_SIZE * self.trade.lots)
-        log.info("EXIT %s: %s @ %.2f → %.2f | P&L: Rs %+d",
+        pnl = round((exit_price - self.trade.entry_price) * self.lot_size * self.trade.lots, 2)
+        log.info("EXIT %s: %s @ %.2f → %.2f | P&L: Rs %+.2f",
                  reason, self.trade.side, self.trade.entry_price, exit_price, pnl)
 
         # Update DB
@@ -418,7 +420,7 @@ class CepeStrategy:
         else:
             self.state = "DONE"
             total = sum(t["pnl"] for t in self.trades_today)
-            log.info("Day done. Total P&L: Rs %+d (%d trades)", total, len(self.trades_today))
+            log.info("Day done. Total P&L: Rs %+.2f (%d trades)", total, len(self.trades_today))
 
     def _enter_flip(self):
         opp_side = "PE" if self.trade.side == "CE" else "CE"
@@ -439,7 +441,7 @@ class CepeStrategy:
         ts_str = datetime.now(IST).isoformat()
         trade_row = {
             "signal_id": None, "ts": ts_str, "symbol": symbol,
-            "side": "BUY", "qty": BASE_LOTS * LOT_SIZE, "price": flip_entry,
+            "side": "BUY", "qty": BASE_LOTS * self.lot_size, "price": flip_entry,
             "order_id": f"SIM-CEPE-FLIP-{int(_time.time())}",
             "mode": "PAPER", "status": "OPEN",
             "exit_price": None, "pnl": None,
