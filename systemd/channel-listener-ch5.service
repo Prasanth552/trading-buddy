@@ -1,0 +1,16 @@
+[Unit]
+Description=Trading Buddy CH5 isolated paper listener
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Trading-Buddy
+Environment=PYTHONPATH=.
+ExecStart=/bin/bash -lc 'set -a && source .env && set +a && .venv/bin/python3 -m src.notify.ch5_listener'
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

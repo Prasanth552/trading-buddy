@@ -511,28 +511,27 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, filter_score: i
     }
 
     try:
-        old_sim = getattr(config, "UPSTOX_SIMULATE_ORDERS", False)
-        config.UPSTOX_SIMULATE_ORDERS = False
-        try:
-            result = uc.place_order(
-                instrument_token=instrument_token,
-                quantity=qty,
-                transaction_type="BUY",
-                price=0,
-                trigger_price=0,
-                order_type="MARKET",
-            )
-            order_id = (result.get("order_ids") or ["?"])[0]
-        finally:
-            config.UPSTOX_SIMULATE_ORDERS = old_sim
+        if config.MODE == "PAPER":
+            order_id = f"CH5-PAPER-{int(_time.time())}"
+        else:
+            old_sim = getattr(config, "UPSTOX_SIMULATE_ORDERS", False)
+            config.UPSTOX_SIMULATE_ORDERS = False
+            try:
+                result = uc.place_order(instrument_token=instrument_token, quantity=qty,
+                                        transaction_type="BUY", price=0, trigger_price=0,
+                                        order_type="MARKET")
+                order_id = (result.get("order_ids") or ["?"])[0]
+            finally:
+                config.UPSTOX_SIMULATE_ORDERS = old_sim
     except Exception as exc:
         return {"placed": False, "reason": "Order failed: " + str(exc)}
 
     trade_id = db.insert_trade(trade_row)
 
-    # Place GTT SL order
+    # Place broker GTT only for live execution; paper mode is monitored locally.
     gtt_id = None
     try:
+      if config.MODE != "PAPER":
         old_sim2 = getattr(config, "UPSTOX_SIMULATE_ORDERS", False)
         config.UPSTOX_SIMULATE_ORDERS = False
         try:
@@ -603,7 +602,7 @@ def _close_trade_by_id(trade_id: int, exit_price: float, reason: str) -> None:
                 except Exception as gtt_exc:
                     log.warning("[LIVE-EXIT] GTT cancel failed for trade %d: %s", trade_id, gtt_exc)
 
-            if row["broker_key"]:
+            if row["broker_key"] and config.MODE != "PAPER":
                 try:
                     from src.broker.upstox_client import UpstoxClient
                     _uc = UpstoxClient()

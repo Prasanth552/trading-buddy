@@ -195,7 +195,7 @@ _CH_FILTERS = {
 
 
 # Keep the existing stream channels and include all visible tabs.
-_STREAM_CHANNELS = ("oeh", "ch1", "ch2", "ch3", "crude", "paper", "cepe",
+_STREAM_CHANNELS = ("oeh", "ch1", "ch2", "ch3", "ch5", "crude", "paper", "cepe",
                     "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "pdhl", "orf", "aft")
 _STREAM_FILTER = " OR ".join(
     f"(COALESCE(channel,'ch1')='{ch}' AND {_CH_FILTERS[ch]})"
@@ -1469,6 +1469,7 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   <button class="tab active" onclick="switchCh('ch1')" id="tab-ch1"><span class=ico>DT</span> CH1</button>
   <button class="tab" onclick="switchCh('ch2')" id="tab-ch2"><span class=ico>SG</span> CH2</button>
   <button class="tab" onclick="switchCh('ch3')" id="tab-ch3"><span class=ico>BR</span> CH3</button>
+  <button class="tab" onclick="switchCh('ch5')" id="tab-ch5"><span class=ico>PX</span> CH5</button>
   <button class="tab" onclick="switchCh('crude')" id="tab-crude"><span class=ico>🛢</span> CRUDE</button>
   <button class="tab" onclick="switchCh('paper')" id="tab-paper"><span class=ico>📝</span> PAPER</button>
   <button class="tab" onclick="switchCh('cepe')" id="tab-cepe">CEPE</button>
