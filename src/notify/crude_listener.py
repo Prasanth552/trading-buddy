@@ -280,8 +280,9 @@ def _execute_locked(sig: CrudeSignal) -> dict[str, Any]:
 
     # 40-point structure
     sl_price = round(entry_price - STRUCTURE_PTS, 2)
-    tgt1_price = round(entry_price + STRUCTURE_PTS, 2)
-    tgt2_price = round(entry_price + TGT2_PTS, 2)
+    ladder = [round(entry_price + STRUCTURE_PTS * step, 2) for step in range(1, 6)]
+    tgt1_price = ladder[0]
+    tgt2_price = ladder[1]
     qty = lot_size
 
     trade_row = {
@@ -301,7 +302,7 @@ def _execute_locked(sig: CrudeSignal) -> dict[str, Any]:
         "exit_price": None,
         "channel": "crude",
         "filter_score": None,
-        "targets_remaining": str(tgt2_price),
+        "targets_remaining": ",".join(str(t) for t in ladder[1:]),
     }
 
     trade_id = db.insert_trade(trade_row)
@@ -350,8 +351,9 @@ def _close_paper_trade(trade_id: int, exit_price: float, reason: str) -> None:
             peak = _peak_net.get(row["id"])
 
             conn.execute(
-                "UPDATE trades SET status = ?, exit_price = ?, pnl = ?, charges = 0, peak_price = ? WHERE id = ?",
-                (status, exit_price, gross_pnl, peak, row["id"]),
+                "UPDATE trades SET status = ?, exit_price = ?, pnl = ?, charges = 0, peak_price = ?, ts_exit = ? WHERE id = ?",
+                (status, exit_price, gross_pnl, peak,
+                 now_ist().isoformat(timespec="seconds"), row["id"]),
             )
 
             log.info("[CRUDE] Paper close (id=%d) %s: entry=%.2f exit=%.2f pnl=%.2f reason=%s",
