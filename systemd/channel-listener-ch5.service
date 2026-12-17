@@ -5,12 +5,15 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Trading-Buddy
+User=pklprasanth522
+WorkingDirectory=/home/pklprasanth522/Trading-Buddy
+EnvironmentFile=/home/pklprasanth522/Trading-Buddy/.env
 Environment=PYTHONPATH=.
-ExecStart=/bin/bash -lc 'set -a && source .env && set +a && .venv/bin/python3 -m src.notify.ch5_listener'
+ExecStart=/home/pklprasanth522/Trading-Buddy/.venv/bin/python3 -m src.notify.ch5_listener
 Restart=always
 RestartSec=10
 TimeoutStopSec=30
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
