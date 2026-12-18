@@ -108,10 +108,11 @@ def parse_signal(text: str) -> ParsedSignal | None:
     sl_m = re.search(r'(?:STOP\s*LOSS|SL)\s*[:\s]*(\d+)', upper)
     sl = int(sl_m.group(1)) if sl_m else round(trigger * 0.70, 2)
 
-    if symbol_raw == "SENSEX":
-        targets = [round(trigger + 40), round(trigger + 80)]
-    else:
-        targets = [round(trigger + 30), round(trigger + 60)]
+    # Paper-channel ladder: fixed +30-point target steps.  After each target
+    # the exact target becomes the trailing SL; no rupee-floor calculation is
+    # applied to this channel.
+    step = 30
+    targets = [round(trigger + step * n) for n in range(1, 6)]
 
     return ParsedSignal(
         action="BUY",
