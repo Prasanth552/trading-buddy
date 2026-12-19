@@ -27,6 +27,13 @@ _base._PAGE = _base._PAGE.replace(
 </div>'''
 ).replace("let AT=[],CF='all',LTP={},CH='ch1',VIEW='trades';", "let AT=[],CF='all',LTP={},CH='nifty',VIEW='trades';")
 
+# This focused copy is for PECE/NIFTY paper views; do not show the unrelated
+# Forex navigation entry at the bottom.
+_base._PAGE = _base._PAGE.replace(
+    '  <button id=nav-forex onclick="switchView(\'forex\')">Forex</button>\n',
+    ''
+)
+
 
 if __name__ == "__main__":
     import uvicorn
