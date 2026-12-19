@@ -23,7 +23,12 @@ def fetch(symbol, day):
         raise SystemExit(f'Missing FYERS token; cannot fetch {symbol} on {day}. Run fyers_exchange_code.py once.')
     p={'symbol':symbol,'resolution':'1','date_format':'1','range_from':str(day),'range_to':str(day)}
     response=requests.get(BASE,params=p,headers=HEAD,timeout=30)
-    response.raise_for_status(); candles=response.json().get('candles',[])
+    if response.status_code >= 400:
+        # Expired/weekly option symbols may not exist in the vendor history.
+        # Cache the miss so repeated strategy runs do not keep requesting it.
+        with open(path,'w') as f: json.dump([],f)
+        return []
+    candles=response.json().get('candles',[])
     with open(path,'w') as f: json.dump(candles,f)
     return candles
 
