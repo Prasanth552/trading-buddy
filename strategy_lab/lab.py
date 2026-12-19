@@ -13,6 +13,10 @@ def cost(day,buy,sell,q):
     turnover = (buy+sell)*q
     exchange = .0003553 if day >= date(2026,3,1) else .0003503
     stt = .0015 if day >= date(2026,4,1) else .001
+    if day < date(2023,4,1):
+        exchange, stt = .00053, .0005
+    elif day < date(2024,10,1):
+        exchange, stt = .000495, .000625
     return (40+turnover*(exchange+.000001))*1.18+sell*q*stt+buy*q*.00003
 
 
