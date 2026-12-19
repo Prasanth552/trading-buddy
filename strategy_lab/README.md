@@ -56,3 +56,37 @@ uses cumulative net from zero. Marked drawdown includes estimated liquidation
 at available minute closes and realized exits, not within-minute extremes.
 All times in results are minutes from 09:15. The trade file includes fills
 adjusted for slippage and the round-trip fee estimate.
+
+## Advanced walk-forward run
+
+Install strategy_lab/requirements.txt in a dedicated Python environment.
+Run market.py and history.py with FYERS installed to populate both caches.
+For offline runs use python strategy_lab/advanced.py. On Apple Silicon if
+OpenMP is missing, set DYLD_LIBRARY_PATH for that command to the environment's
+site-packages/sklearn/.dylibs directory and OMP_NUM_THREADS=1. Output is
+results/advanced.json, including parameters by effective date, stress results,
+individual fills and exit minutes relative to 09:15.
+
+The 60 preceding complete sessions train the models before Dec 19.
+The first 40 evaluation sessions use fixed settings. Optuna then tunes
+each of breakout, XGBoost and LightGBM on preceding walk-forward returns
+at offsets 40, 88, 136 and on October 19. Each search has 32 seeded trials,
+requires 10 trades, and maximizes net less half of closed drawdown.
+Parameters are frozen after October 19; models refit every 24 sessions
+within each block on expanding prior data, including earlier realized
+outcomes. The last two months were previously explored in the original lab.
+
+Two regressors forecast CE and PE after-cost profit, with the better side
+required to beat the selected rupee threshold. Added inputs include option
+returns and volatility, price efficiency, breakout and regime. Opening
+range at least 1.5 times the prior 20-session median means volatile;
+otherwise absolute move at least 60% of range means trend, else range.
+Search allows skipping one regime or trading all.
+
+Stops use the mean one-minute option true range over the opening 15 minutes.
+Initial distance is 2, 3 or 5 times that value. Trail distance is 3, 5 or 8.
+Default is 3 and 4. A high tightens the stop from the following minute.
+Fills use the lower of a breached stop and the traded bar open, less slippage.
+Zero-volume bars cannot trigger stops. These are modeled fills without
+tick rounding or order book depth. Stress replays the same signals with
+doubled slippage and recalculates stops. No production integration.

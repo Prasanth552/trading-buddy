@@ -16,9 +16,10 @@ def cost(day,buy,sell,q):
     return (40+turnover*(exchange+.000001))*1.18+sell*q*stt+buy*q*.00003
 
 
-def load():
-    index = spot(True)
-    dates = expiries(True)+[date(2026,12,22)]
+def load(index=None,dates=None):
+    if index is None:
+        index = spot(True)
+        dates = expiries(True)+[date(2026,12,22)]
     records = []
     prev = None
     for d,a in index.items():
