@@ -1468,6 +1468,9 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 }
 @media(max-width:420px){#chips{grid-template-columns:repeat(2,minmax(0,1fr))}}
 #niftyPanel{max-width:1192px;margin:auto;padding:16px 16px 90px}
+#cepeSubtabs{display:flex;gap:6px;padding:8px 12px 0;max-width:1192px;margin:auto}
+.subtab{border:1px solid var(--bd);background:var(--sf);color:var(--mt);border-radius:999px;padding:7px 14px;font-size:12px;cursor:pointer}
+.subtab.active{background:var(--ac);border-color:var(--ac);color:#10212a;font-weight:700}
 #niftyPanel .choices{display:flex;gap:10px;margin-bottom:14px}
 #niftyPanel .tab{min-height:48px;text-align:center}
 #niftyPanel article{background:var(--sf);border:1px solid var(--bd);border-radius:14px;padding:16px;margin:12px 0}
@@ -1495,6 +1498,12 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   <button class="tab" onclick="switchCh('paper')" id="tab-paper"><span class=ico>📝</span> PAPER</button>
   <button class="tab" onclick="switchCh('nifty')" id="tab-nifty">NIFTY 1m<span class="ws-badge">Paper</span></button>
   <button class="tab" onclick="switchCh('cepe')" id="tab-cepe">CEPE</button>
+</div>
+<div id="cepeSubtabs" class="subtabs" hidden aria-label="CEPE versions">
+  <button class="subtab active" onclick="chooseCepe('original')" id="cepe-original">Original</button>
+  <button class="subtab" onclick="chooseCepe('v3')" id="cepe-v3">V3</button>
+  <button class="subtab" onclick="chooseCepe('v4')" id="cepe-v4">V4</button>
+  <button class="subtab" onclick="chooseCepe('v41')" id="cepe-v41">V4.1</button>
 </div>
 
 <section id=niftyPanel hidden>
@@ -2000,6 +2009,18 @@ function rH(T){
 function sF(f){shown=20;CF=f;rH(AT)}
 
 let niftyMode='nifty035',niftyData=null;
+let cepeVariant='original';
+const cepeVariantNames={original:'Original',v3:'V3',v4:'V4',v41:'V4.1'};
+function chooseCepe(version){
+  cepeVariant=version;
+  for(const key of Object.keys(cepeVariantNames)){
+    const el=$('cepe-'+key); if(el)el.classList.toggle('active',version===key);
+  }
+  if(CH==='cepe'){
+    $('channelName').textContent='CEPE · '+cepeVariantNames[version];
+    load();
+  }
+}
 function chooseNifty(mode){
   niftyMode=mode;
   for(const key of ['nifty035','nifty_all']){
@@ -2034,6 +2055,8 @@ function switchCh(ch){
   if(ch==='crude')loadCrudeStatus();
   CH=ch;CF='all';LTP={};AT=[];
   $('niftyPanel').hidden=ch!=='nifty';
+  $('cepeSubtabs').hidden=ch!=='cepe';
+  if(ch==='cepe')chooseCepe(cepeVariant);
   document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
   $('tab-'+ch).classList.add('active');
 
