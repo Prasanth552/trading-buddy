@@ -315,6 +315,21 @@ def api_stats(channel: str = "ch1") -> JSONResponse:
     })
 
 
+@app.get("/api/nifty-open")
+def nifty_open():
+    with db.get_conn() as conn:
+        exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nifty_paper'").fetchone()
+        rows = conn.execute("SELECT day,payload FROM nifty_paper ORDER BY day DESC LIMIT 60") if exists else []
+        now = mc.now_ist()
+        days = [dict(day=r["day"], **json.loads(r["payload"])) for r in rows]
+        today = str(now.date())
+        stamp = days[0]["asof"] if days and days[0]["day"] == today else "00:00"
+        minutes = int(stamp[:2])*60 + int(stamp[3:])
+        stale = (mc.is_trading_day(now.date()) and now.strftime("%H:%M") >= "09:18"
+                 and minutes < min(930, now.hour*60 + now.minute - 2))
+        return {"today": today, "days": days, "stale": stale}
+
+
 @app.get("/api/all")
 def api_all(channel: str = "ch1", compact: bool = False) -> JSONResponse:
     """Combined stats + trades in one call to reduce round trips."""
@@ -1452,6 +1467,12 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   #cv{height:150px}.tc-sym{font-size:12px}
 }
 @media(max-width:420px){#chips{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#niftyPanel{max-width:1192px;margin:auto;padding:16px 16px 90px}
+#niftyPanel .choices{display:flex;gap:10px;margin-bottom:14px}
+#niftyPanel .tab{min-height:48px;text-align:center}
+#niftyPanel article{background:var(--sf);border:1px solid var(--bd);border-radius:14px;padding:16px;margin:12px 0}
+#niftyPanel p{color:var(--mt);font-size:13px;line-height:1.7;margin:8px 0}
+#niftyPanel .leg{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:12px 0;border-top:1px solid var(--bd);font-size:13px}
 </style></head><body>
 
 <div class=hdr>
@@ -1472,9 +1493,19 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   <button class="tab" onclick="switchCh('ch5')" id="tab-ch5"><span class=ico>PX</span> CH5</button>
   <button class="tab" onclick="switchCh('crude')" id="tab-crude"><span class=ico>🛢</span> CRUDE</button>
   <button class="tab" onclick="switchCh('paper')" id="tab-paper"><span class=ico>📝</span> PAPER</button>
+  <button class="tab" onclick="switchCh('nifty')" id="tab-nifty">NIFTY 1m<span class="ws-badge">Paper</span></button>
   <button class="tab" onclick="switchCh('cepe')" id="tab-cepe">CEPE</button>
 </div>
 
+<section id=niftyPanel hidden>
+  <div class=choices>
+    <button class="tab active" id=nifty035 onclick="chooseNifty('nifty035')">With 0.35% filter</button>
+    <button class=tab id=nifty_all onclick="chooseNifty('nifty_all')">Without filter</button>
+  </div>
+  <strong>NIFTY 50 · First minute · Paper only</strong>
+  <p>Both variants run daily. Nearest expiry ATM · 1 lot · IST candle closes · Reversal on stop · Exit 15:30</p>
+  <div id=niftyRows aria-live=polite></div>
+</section>
 <div class=wrap id=overview>
 
 <!-- Hero P&L -->
@@ -1790,6 +1821,7 @@ async function cp(id,sym){if(!confirm('Close '+sym+' at market?'))return;await f
 
 function switchView(v){
   VIEW=v;
+  $('niftyPanel').hidden=v!=='trades'||CH!=='nifty';
   document.querySelectorAll('.bnav button').forEach(b=>b.classList.remove('active'));
   $('nav-'+v).classList.add('active');
   if(v==='forex'){
@@ -1809,7 +1841,7 @@ function switchView(v){
   document.querySelector('.chips').style.display='';
   document.querySelector('.wrap:not(#stratView):not(#stocksView):not(#forexView)').style.display='';
   if(v==='scan'){switchCh('ch5')}
-  else{load()}
+  else{if(CH==='nifty')$('overview').style.display='none';load()}
 }
 
 function rHero(s){
@@ -1967,6 +1999,31 @@ function rH(T){
 
 function sF(f){shown=20;CF=f;rH(AT)}
 
+let niftyMode='nifty035',niftyData=null;
+function chooseNifty(mode){
+  niftyMode=mode;
+  for(const key of ['nifty035','nifty_all']){
+    $(key).classList.toggle('active',mode===key);
+    $(key).setAttribute('aria-pressed',String(mode===key));
+  }
+  if(!niftyData){$('niftyRows').textContent='Loading…';return}
+  const money=n=>'₹'+n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const days=niftyData.days;
+  let html=niftyData.stale?'<article role="alert">Delayed data · Check the NIFTY worker and Upstox login.</article>':
+    days[0]?.day===niftyData.today?'':'<article>No completed session data for today. Waiting for the paper feed.</article>';
+  for(const d of days){
+    const trades=d[mode], net=trades.reduce((sum,t)=>sum+t.net,0);
+    html+='<article><b>'+d.day+' · '+d.asof+' IST</b> · '+trades.length+' trades · Est. net <b class="'+pc(net)+'">'+money(net)+'</b>'+
+      '<p>09:15 high '+d.high+' · Low '+d.low+' · Range '+d.pct.toFixed(4)+'%</p>';
+    if(!trades.length)html+=mode==='nifty035'&&d.filtered?'Skipped · range ≥ 0.35%':'No entry';
+    for(const t of trades){
+      html+='<div class=leg><b>'+t.symbol+' · '+t.expiry+' · ×'+t.qty+'</b><span>'+t.entry+' '+money(t.buy)+' → '+(t.exit||d.asof)+' '+money(t.mark)+' · '+t.status+'</span>'+
+        '<span>Index SL '+t.stop+'</span><span class="'+pc(t.gross)+'">Gross '+money(t.gross)+'</span></div>';
+    }
+    html+='</article>';
+  }
+  $('niftyRows').innerHTML=html;
+}
 function switchCh(ch){
   if(ch===CH)return;
   _abortCtrl?.abort();_abortCtrl=null;
@@ -1976,11 +2033,12 @@ function switchCh(ch){
   if(ch==='ch3')loadCh3Status();
   if(ch==='crude')loadCrudeStatus();
   CH=ch;CF='all';LTP={};AT=[];
+  $('niftyPanel').hidden=ch!=='nifty';
   document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
   $('tab-'+ch).classList.add('active');
 
   const isStrat=ch==='strat',isStocks=ch==='stocks';
-  const isSpecial=isStrat||isStocks;
+  const isSpecial=isStrat||isStocks||ch==='nifty';
   document.querySelector('.wrap:not(#stratView):not(#stocksView):not(#forexView)').style.display=isSpecial?'none':'';
   document.querySelector('.hero').style.display=isSpecial?'none':'';
   document.querySelector('.chips').style.display=isSpecial?'none':'';
@@ -1990,6 +2048,7 @@ function switchCh(ch){
   const ch3b=$('ch3-bar');if(ch3b){ch3b.style.display=ch==='ch3'?'flex':'none';}
   const crb=$('crude-bar');if(crb){crb.style.display=ch==='crude'?'flex':'none';}
 
+  if(ch==='nifty'){chooseNifty(niftyMode);load();return}
   if(isStrat){loadStrat();return}
   if(isStocks){loadStocks();return}
   $('hv').textContent='...';$('hv').className='val';
@@ -2558,10 +2617,14 @@ async function load(){
   _abortCtrl=ctrl;
   const timer=setTimeout(()=>ctrl.abort(),8000);
   try{
-    const response=await fetch('/api/all?compact=true&channel='+ch,{signal:ctrl.signal});
+    const response=await fetch(ch==='nifty'?'/api/nifty-open':'/api/all?compact=true&channel='+ch,{signal:ctrl.signal});
     if(!response.ok)throw Error(response.status);
     const data=await response.json();
     if(_abortCtrl!==ctrl||ch!==CH)return;
+    if(ch==='nifty'){
+      niftyData=data;lastLoad=Date.now();chooseNifty(niftyMode);
+      statusText('Paper · updated',true);return;
+    }
     const old=snapshots.get(ch);
     snapshots.set(ch,data);
     lastLoad=Date.now();
