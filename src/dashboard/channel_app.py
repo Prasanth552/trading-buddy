@@ -1469,6 +1469,7 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 @media(max-width:420px){#chips{grid-template-columns:repeat(2,minmax(0,1fr))}}
 #niftyPanel{max-width:1192px;margin:auto;padding:16px 16px 90px}
 #cepeSubtabs{display:flex;gap:6px;padding:8px 12px 0;max-width:1192px;margin:auto}
+#cepeSubtabs[hidden]{display:none}
 .subtab{border:1px solid var(--bd);background:var(--sf);color:var(--mt);border-radius:999px;padding:7px 14px;font-size:12px;cursor:pointer}
 .subtab.active{background:var(--ac);border-color:var(--ac);color:#10212a;font-weight:700}
 #niftyPanel .choices{display:flex;gap:10px;margin-bottom:14px}
