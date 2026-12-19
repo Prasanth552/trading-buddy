@@ -105,8 +105,9 @@ def parse_signal(text: str) -> ParsedSignal | None:
 
     trigger = (entry_low + entry_high) / 2.0
 
-    sl_m = re.search(r'(?:STOP\s*LOSS|SL)\s*[:\s]*(\d+)', upper)
-    sl = int(sl_m.group(1)) if sl_m else round(trigger * 0.70, 2)
+    # Paper-channel risk rule: fixed 30-point SL, independent of the channel's
+    # displayed SL text.  Targets use the same 30-point ladder.
+    sl = round(trigger - 30, 2)
 
     # Paper-channel ladder: fixed +30-point target steps.  After each target
     # the exact target becomes the trailing SL; no rupee-floor calculation is
