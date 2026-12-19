@@ -1,22 +1,39 @@
 #!/usr/bin/env python3
-"""One-month NIFTY first-candle breakout/retest CE/PE paper replay."""
-import os, requests, calendar
+"""NIFTY first-candle breakout/retest replay with persistent candle cache.
+
+The first run needs a FYERS token.  Subsequent strategy iterations reuse
+``data/backtest_cache/fyers`` and do not contact FYERS.
+"""
+import argparse, calendar, hashlib, json, os, requests
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 IST=ZoneInfo('Asia/Kolkata'); BASE='https://api-t1.fyers.in/data/history'
-CID=os.environ['FYERS_CLIENT_ID']; TOK=os.environ['FYERS_ACCESS_TOKEN']
-HEAD={'Authorization':f'{CID}:{TOK}'}
+CACHE=os.environ.get('FYERS_BACKTEST_CACHE', 'data/backtest_cache/fyers')
+CID=os.environ.get('FYERS_CLIENT_ID'); TOK=os.environ.get('FYERS_ACCESS_TOKEN')
+HEAD={'Authorization':f'{CID}:{TOK}'} if CID and TOK else {}
 
 def fetch(symbol, day):
+    os.makedirs(CACHE, exist_ok=True)
+    key=hashlib.sha256(symbol.encode()).hexdigest()[:16]
+    path=os.path.join(CACHE, f'{day}_{key}.json')
+    if os.path.exists(path):
+        return json.loads(open(path).read())
+    if not HEAD:
+        raise SystemExit(f'Missing FYERS token; cannot fetch {symbol} on {day}. Run fyers_exchange_code.py once.')
     p={'symbol':symbol,'resolution':'1','date_format':'1','range_from':str(day),'range_to':str(day)}
-    d=requests.get(BASE,params=p,headers=HEAD,timeout=30).json()
-    return d.get('candles',[])
+    response=requests.get(BASE,params=p,headers=HEAD,timeout=30)
+    response.raise_for_status(); candles=response.json().get('candles',[])
+    with open(path,'w') as f: json.dump(candles,f)
+    return candles
 
 def month_symbol(day, strike, side):
     return f'NSE:NIFTY{str(day.year)[2:]}{calendar.month_abbr[day.month].upper()}{strike}{side}'
 
-start=date(2026,11,19); end=date(2026,12,18); results=[]
+parser=argparse.ArgumentParser()
+parser.add_argument('--from', dest='start', default='2026-11-01')
+parser.add_argument('--to', dest='end', default='2026-11-20')
+args=parser.parse_args(); start=date.fromisoformat(args.start); end=date.fromisoformat(args.end); results=[]
 d=start
 while d<=end:
     if d.weekday()<5:
@@ -38,9 +55,30 @@ while d<=end:
                     om={x[0]:x for x in opt}; oc=om.get(entry[0])
                     if oc:
                         ep=oc[4]; exitp=ep; reason='EOD'
+                        reversed_done=False
                         for c in idx[entry_i+1:]:
-                            if side=='CE' and c[4] < lo: reason='SL'; oc2=om.get(c[0]); exitp=oc2[4] if oc2 else exitp; break
-                            if side=='PE' and c[4] > hi: reason='SL'; oc2=om.get(c[0]); exitp=oc2[4] if oc2 else exitp; break
+                            if side=='CE' and c[4] < lo:
+                                reason='SL'; oc2=om.get(c[0]); exitp=oc2[4] if oc2 else exitp
+                                rev='PE'; rsym=month_symbol(d,strike,rev); ropt=fetch(rsym,d); rm={x[0]:x for x in ropt}; re=rm.get(c[0]);
+                                if re:
+                                    rp=re[4]; rr='EOD'
+                                    for rc in idx[idx.index(c)+1:]:
+                                        if rc[4]>hi: rr='SL'; r2=rm.get(rc[0]); rp=r2[4] if r2 else rp; break
+                                        r2=rm.get(rc[0]);
+                                        if r2: rp=r2[4]
+                                    results.append((d,rev,strike,re[4],rp,round((rp-re[4])*65,2),rr))
+                                break
+                            if side=='PE' and c[4] > hi:
+                                reason='SL'; oc2=om.get(c[0]); exitp=oc2[4] if oc2 else exitp
+                                rev='CE'; rsym=month_symbol(d,strike,rev); ropt=fetch(rsym,d); rm={x[0]:x for x in ropt}; re=rm.get(c[0]);
+                                if re:
+                                    rp=re[4]; rr='EOD'
+                                    for rc in idx[idx.index(c)+1:]:
+                                        if rc[4]<lo: rr='SL'; r2=rm.get(rc[0]); rp=r2[4] if r2 else rp; break
+                                        r2=rm.get(rc[0]);
+                                        if r2: rp=r2[4]
+                                    results.append((d,rev,strike,re[4],rp,round((rp-re[4])*65,2),rr))
+                                break
                             oc2=om.get(c[0]);
                             if oc2: exitp=oc2[4]
                         pnl=round((exitp-ep)*65,2)
