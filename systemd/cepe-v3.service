@@ -4,10 +4,10 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Trading-Buddy
+WorkingDirectory=/home/pklprasanth522/Trading-Buddy
 Environment=PYTHONPATH=.
 Environment=CEPE_CHANNEL=cepe_v3
-ExecStart=%h/Trading-Buddy/.venv/bin/python3 -m src.notify.cepe_crossover
+ExecStart=/home/pklprasanth522/Trading-Buddy/.venv/bin/python3 -m src.notify.cepe_crossover
 Restart=always
 RestartSec=10
 
