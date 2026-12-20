@@ -191,12 +191,13 @@ _CH_FILTERS = {
     "crude": "(symbol LIKE 'CRUDEOIL%' AND channel = 'crude')",
     "paper": "(channel = 'paper')",
     "cepe": "(channel = 'cepe')",
+    "cepe_v3": "(channel = 'cepe_v3')",
 }
 
 
 # Keep the existing stream channels and include all visible tabs.
 _STREAM_CHANNELS = ("oeh", "ch1", "ch2", "ch3", "ch5", "crude", "paper", "cepe",
-                    "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "pdhl", "orf", "aft")
+                    "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "pdhl", "orf", "aft", "cepe_v3")
 _STREAM_FILTER = " OR ".join(
     f"(COALESCE(channel,'ch1')='{ch}' AND {_CH_FILTERS[ch]})"
     for ch in _STREAM_CHANNELS
@@ -2639,7 +2640,8 @@ async function load(){
   _abortCtrl=ctrl;
   const timer=setTimeout(()=>ctrl.abort(),8000);
   try{
-    const response=await fetch(ch==='nifty'?'/api/nifty-open':'/api/all?compact=true&channel='+ch,{signal:ctrl.signal});
+    const apiChannel=ch==='cepe'&&cepeVariant==='v3'?'cepe_v3':ch;
+    const response=await fetch(ch==='nifty'?'/api/nifty-open':'/api/all?compact=true&channel='+apiChannel,{signal:ctrl.signal});
     if(!response.ok)throw Error(response.status);
     const data=await response.json();
     if(_abortCtrl!==ctrl||ch!==CH)return;

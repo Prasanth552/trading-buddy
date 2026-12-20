@@ -1,0 +1,15 @@
+[Unit]
+Description=Trading Buddy CEPE V3 paper trader
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Trading-Buddy
+Environment=PYTHONPATH=.
+Environment=CEPE_CHANNEL=cepe_v3
+ExecStart=%h/Trading-Buddy/.venv/bin/python3 -m src.notify.cepe_crossover
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

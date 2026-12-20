@@ -28,7 +28,7 @@ from src.utils.logging import get_logger
 log = get_logger("cepe_crossover")
 IST = ZoneInfo(config.TIMEZONE)
 
-CHANNEL = "cepe"
+CHANNEL = os.getenv("CEPE_CHANNEL", "cepe")
 BASE_LOTS = 1
 TRAIL_PCT = 6
 TF_MIN = 3
