@@ -1503,8 +1503,6 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 <div id="cepeSubtabs" class="subtabs" hidden aria-label="CEPE versions">
   <button class="subtab active" onclick="chooseCepe('original')" id="cepe-original">Original</button>
   <button class="subtab" onclick="chooseCepe('v3')" id="cepe-v3">V3</button>
-  <button class="subtab" onclick="chooseCepe('v4')" id="cepe-v4">V4</button>
-  <button class="subtab" onclick="chooseCepe('v41')" id="cepe-v41">V4.1</button>
 </div>
 
 <section id=niftyPanel hidden>
@@ -2011,7 +2009,7 @@ function sF(f){shown=20;CF=f;rH(AT)}
 
 let niftyMode='nifty035',niftyData=null;
 let cepeVariant='original';
-const cepeVariantNames={original:'Original',v3:'V3',v4:'V4',v41:'V4.1'};
+const cepeVariantNames={original:'Original',v3:'V3'};
 function chooseCepe(version){
   cepeVariant=version;
   for(const key of Object.keys(cepeVariantNames)){
