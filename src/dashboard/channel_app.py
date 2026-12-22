@@ -1473,7 +1473,9 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 #cepeSubtabs[hidden]{display:none}
 .subtab{border:1px solid var(--bd);background:var(--sf);color:var(--mt);border-radius:999px;padding:7px 14px;font-size:12px;cursor:pointer}
 .subtab.active{background:var(--ac);border-color:var(--ac);color:#10212a;font-weight:700}
-#niftyPanel .choices{display:flex;gap:10px;margin-bottom:14px}
+#niftyPanel .choices{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+#niftyPanel .subtab{flex:1;min-height:42px;padding:7px 6px;white-space:nowrap}
+#niftyPanel label{font-size:13px;color:var(--mt)}
 #niftyPanel .tab{min-height:48px;text-align:center}
 #niftyPanel article{background:var(--sf);border:1px solid var(--bd);border-radius:14px;padding:16px;margin:12px 0}
 #niftyPanel p{color:var(--mt);font-size:13px;line-height:1.7;margin:8px 0}
@@ -1507,12 +1509,15 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
 </div>
 
 <section id=niftyPanel hidden>
-  <div class=choices>
-    <button class="tab active" id=nifty035 onclick="chooseNifty('nifty035')">With 0.35% filter</button>
-    <button class=tab id=nifty_all onclick="chooseNifty('nifty_all')">Without filter</button>
+  <div class=choices role=group aria-label="NIFTY paper strategies">
+    <button class="subtab active" id=nifty_all onclick="chooseNifty('nifty_all')">Original</button>
+    <button class=subtab id=nifty_floor_1k onclick="chooseNifty('nifty_floor_1k')">₹1,000 Floor</button>
+    <button class=subtab id=nifty_floor_2k onclick="chooseNifty('nifty_floor_2k')">₹2,000 Floor</button>
   </div>
+  <label id=niftyFilterLabel><input type=checkbox id=niftyFilter onchange="chooseNifty('nifty_all')"> Apply 0.35% opening range filter</label>
+  <p id=niftyRule></p>
   <strong>NIFTY 50 · First minute · Paper only</strong>
-  <p>Both variants run daily. Nearest expiry ATM · 1 lot · IST candle closes · Reversal on stop · Exit 15:30</p>
+  <p>Nearest expiry ATM · 1 lot · Reverse on index SL · Exit by 15:30 IST</p>
   <div id=niftyRows aria-live=polite></div>
 </section>
 <div class=wrap id=overview>
@@ -2008,7 +2013,7 @@ function rH(T){
 
 function sF(f){shown=20;CF=f;rH(AT)}
 
-let niftyMode='nifty035',niftyData=null;
+let niftyMode='nifty_all',niftyData=null;
 let cepeVariant='original';
 const cepeVariantNames={original:'Original',v3:'V3'};
 function chooseCepe(version){
@@ -2023,22 +2028,27 @@ function chooseCepe(version){
 }
 function chooseNifty(mode){
   niftyMode=mode;
-  for(const key of ['nifty035','nifty_all']){
+  const original=mode==='nifty_all';
+  $('niftyFilterLabel').hidden=!original;
+  const series=original&&$('niftyFilter').checked?'nifty035':mode;
+  $('niftyRule').textContent=original?'No profit floor': 'No range filter · Option P&L after estimated charges · Starts at '+(mode==='nifty_floor_1k'?'₹1,000':'₹2,000')+' · ₹1,000 steps · Floor exit ends the day';
+  for(const key of ['nifty_all','nifty_floor_1k','nifty_floor_2k']){
     $(key).classList.toggle('active',mode===key);
     $(key).setAttribute('aria-pressed',String(mode===key));
   }
   if(!niftyData){$('niftyRows').textContent='Loading…';return}
   const money=n=>'₹'+n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
-  const days=niftyData.days;
+  const days=niftyData.days.filter(d=>Array.isArray(d[series]));
   let html=niftyData.stale?'<article role="alert">Delayed data · Check the NIFTY worker and Upstox login.</article>':
-    days[0]?.day===niftyData.today?'':'<article>No completed session data for today. Waiting for the paper feed.</article>';
+    days[0]?.day===niftyData.today?'':'<article>No paper data for this version today.</article>';
   for(const d of days){
-    const trades=d[mode], net=trades.reduce((sum,t)=>sum+t.net,0);
+    const trades=d[series], net=trades.reduce((sum,t)=>sum+t.net,0);
     html+='<article><b>'+d.day+' · '+d.asof+' IST</b> · '+trades.length+' trades · Est. net <b class="'+pc(net)+'">'+money(net)+'</b>'+
       '<p>09:15 high '+d.high+' · Low '+d.low+' · Range '+d.pct.toFixed(4)+'%</p>';
-    if(!trades.length)html+=mode==='nifty035'&&d.filtered?'Skipped · range ≥ 0.35%':'No entry';
+    if(!trades.length)html+=series==='nifty035'&&d.filtered?'Skipped · range ≥ 0.35%':'No entry';
     for(const t of trades){
-      html+='<div class=leg><b>'+t.symbol+' · '+t.expiry+' · ×'+t.qty+'</b><span>'+t.entry+' '+money(t.buy)+' → '+(t.exit||d.asof)+' '+money(t.mark)+' · '+t.status+'</span>'+
+      html+='<div class=leg><b>'+t.symbol+' · '+t.expiry+' · ×'+t.qty+'</b><span>'+t.entry+' '+money(t.buy)+' → '+(t.exit||t.checked||d.asof)+' '+money(t.mark)+' · '+t.status+'</span>'+
+        (original?'':'<span>Floor '+(t.floor?money(t.floor):'inactive')+'</span><span class="'+pc(t.net)+'">Net '+money(t.net)+'</span>')+
         '<span>Index SL '+t.stop+'</span><span class="'+pc(t.gross)+'">Gross '+money(t.gross)+'</span></div>';
     }
     html+='</article>';
@@ -2690,7 +2700,7 @@ function resume(){
   _refreshTimer=setInterval(()=>{
     const stale=Date.now()-lastTick>12000;
     if(stale){_ws?.close();_ws=null;wsConnect()}
-    if(stale||_ws?.readyState!==1||Date.now()-lastLoad>=(AT.some(t=>t.status==='OPEN')?5000:30000))load();
+    if(stale||_ws?.readyState!==1||Date.now()-lastLoad>=(CH==='nifty'||AT.some(t=>t.status==='OPEN')?5000:30000))load();
   },REFRESH_MS);
 }
 document.addEventListener('visibilitychange',resume);

@@ -103,6 +103,8 @@ MAX_DAILY_LOSS = 25000  # ₹25,000 global daily loss limit (for ch1/ch2 only)
 MAX_DAILY_LOSS_PER_STRATEGY = {
     "nifty035": 25000,
     "nifty_all": 25000,
+    "nifty_floor_1k": 25000,
+    "nifty_floor_2k": 25000,
     "cepe": 25000,
     "ch1": 25000,
     "ch1b": 25000,
