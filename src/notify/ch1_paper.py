@@ -207,6 +207,12 @@ def monitor(conn, row, price, now):
             if floor_for(peak) > floor:
                 log.info("trade=%s net=%s floor=%s", trade["id"], net, floor_for(peak))
         return
+    # The floor is the protection price itself.  Reprice this exit at the
+    # observed quote rather than applying a second sell-slippage haircut.
+    if reason.startswith("floor_"):
+        fill = round(price, 2)
+        fees = calc_charges(trade["price"], fill, trade["qty"])["total"]
+        net = round((fill - trade["price"]) * trade["qty"] - fees, 2)
     status = {"sl": "CLOSED_SL", "eod": "CLOSED_EOD"}.get(reason, "CLOSED")
     conn.execute("UPDATE trades SET status=?,exit_price=?,pnl=?,charges=?,peak_price=?,"
                  "ts_exit=?,stop_price=? WHERE id=? AND status='OPEN'",

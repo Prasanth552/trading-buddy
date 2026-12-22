@@ -1611,7 +1611,10 @@ def _close_trade_by_id(trade_id: int, exit_price: float, reason: str) -> None:
     try:
         # Slippage: simulate selling at bid (slightly below LTP)
         # Skip slippage for SL exits — price is already the SL level
-        if reason != "sl_hit":
+        # A profit-floor is already the configured protection level.  Do not
+        # subtract another bid/slippage buffer after it is triggered; that
+        # turns a ₹1,000 floor into a materially lower realized exit.
+        if reason not in ("sl_hit", "profit_floor"):
             exit_price = round(exit_price * (1 - SLIPPAGE_PCT), 2)
 
         from src.storage import db
