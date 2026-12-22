@@ -31,6 +31,9 @@ IST = ZoneInfo(config.TIMEZONE)
 CHANNEL = os.getenv("CEPE_CHANNEL", "cepe")
 BASE_LOTS = 1
 TRAIL_PCT = 6
+# Progressive profit floors: once peak reaches each threshold, lock that
+# percentage of entry profit. Floors ratchet upward and never loosen.
+PROFIT_FLOORS = ((0.05, 0.05), (0.10, 0.10), (0.15, 0.15))
 TF_MIN = 3
 LIBERATION = 5
 SCAN_INTERVAL = 30  # seconds between scans
@@ -381,13 +384,18 @@ class CepeStrategy:
         if c.h > self.trade.highest:
             self.trade.highest = c.h
             trail_sl = self.trade.highest * (1 - TRAIL_PCT / 100)
-            if trail_sl > self.trade.sl:
-                self.trade.sl = trail_sl
+            floor_sl = self.trade.sl
+            for trigger, locked in PROFIT_FLOORS:
+                if self.trade.highest >= self.trade.entry_price * (1 + trigger):
+                    floor_sl = max(floor_sl, self.trade.entry_price * (1 + locked))
+            new_sl = max(self.trade.sl, trail_sl, floor_sl)
+            if new_sl > self.trade.sl:
+                self.trade.sl = new_sl
                 log.info("  %s Trail → %.2f (peak=%.2f)", c.ts.strftime("%H:%M"), self.trade.sl, self.trade.highest)
                 # Update DB
                 with db.get_conn() as conn:
-                    conn.execute("UPDATE trades SET stop_price=? WHERE id=?",
-                                 (self.trade.sl, self.trade.db_id))
+                    conn.execute("UPDATE trades SET stop_price=?, peak_price=? WHERE id=?",
+                                 (self.trade.sl, self.trade.highest, self.trade.db_id))
 
     def _exit_trade(self, reason: str, exit_price: float | None = None):
         if not self.trade:
