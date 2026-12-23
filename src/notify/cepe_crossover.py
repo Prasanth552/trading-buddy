@@ -374,6 +374,12 @@ class CepeStrategy:
             return
 
         if c.l <= self.trade.sl:
+            # Profit-protecting floors/trailing stops are executable exits.
+            # Opposite-side confirmation is only for a loss-side SL/reversal;
+            # never give back a locked profit while waiting for confirmation.
+            if self.trade.sl >= self.trade.entry_price:
+                self._exit_trade("FLOOR", self.trade.sl)
+                return
             self.trade.sl_breached = True
             log.info("  %s SL HIT %.2f (low=%.2f)", c.ts.strftime("%H:%M"), self.trade.sl, c.l)
             if oc and oc.h >= self.trade.opp_upper:
