@@ -279,7 +279,12 @@ def _execute_signal(sig: ParsedSignal, msg_text: str) -> dict:
         now_str = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
         sym_display = f"{sig.symbol} {int(sig.strike)} {sig.option_type}"
 
-        targets_remaining = ",".join(str(t) for t in sig.targets[1:]) if len(sig.targets) > 1 else None
+        # Risk/target distances are measured from the actual fill, especially
+        # for momentum entries above the advertised range.
+        step = 30.0
+        effective_sl = round(entry_price - step, 2)
+        effective_targets = [round(entry_price + step * n, 2) for n in range(1, 6)]
+        targets_remaining = ",".join(str(t) for t in effective_targets[1:])
 
         with db.get_conn() as conn:
             conn.execute(
@@ -287,12 +292,12 @@ def _execute_signal(sig: ParsedSignal, msg_text: str) -> dict:
                 (symbol, price, qty, stop_price, target_price, targets_remaining,
                  status, side, broker_key, channel, ts)
                 VALUES (?, ?, ?, ?, ?, ?, 'OPEN', 'BUY', ?, 'paper', ?)""",
-                (sym_display, entry_price, qty, sig.stop_loss,
-                 sig.targets[0], targets_remaining, ikey, now_str)
+                (sym_display, entry_price, qty, effective_sl,
+                 effective_targets[0], targets_remaining, ikey, now_str)
             )
 
-        log.info("PAPER TRADE: %s entry=%.2f SL=%.0f TGT=%.0f qty=%d",
-                 sym_display, entry_price, sig.stop_loss, sig.targets[0], qty)
+        log.info("PAPER TRADE: %s entry=%.2f SL=%.2f TGT1=%.2f qty=%d",
+                 sym_display, entry_price, effective_sl, effective_targets[0], qty)
 
         return {"placed": True, "entry": entry_price, "qty": qty, "late_entry": late_entry}
 
