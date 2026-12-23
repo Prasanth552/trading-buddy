@@ -7,12 +7,26 @@ import logging
 import os
 from pathlib import Path
 import tempfile
+import traceback
+import base64
 
 import requests
 
 ROOT = Path.home() / ".config" / "trading-buddy-ch3-second"
 PRIMARY = "5VC6MV"
-FIELDS = ("MOBILE", "PASSWORD", "PIN", "TOTP_SECRET", "API_KEY", "API_SECRET")
+FIELDS = ("MOBILE", "PIN", "TOTP_SECRET", "API_KEY", "API_SECRET")
+
+
+def failure(exc):
+    stages = {"generate_otp": "mobile verification", "validate_otp": "TOTP verification",
+              "submit_pin": "PIN submission", "oauth_authorization": "app authorization",
+              "get_access_token": "token exchange"}
+    stage = "login"
+    for frame in traceback.extract_tb(exc.__traceback__):
+        if frame.name in stages:
+            stage = stages[frame.name]
+    code = getattr(getattr(exc, "error_code", None), "name", None)
+    return f"{stage} ({code or type(exc).__name__})"
 
 
 def save(path, value):
@@ -29,6 +43,17 @@ def verify(expected, profile):
 
 
 def login(values):
+    mobile = values["MOBILE"]
+    if len(mobile) != 10 or not mobile.isdigit():
+        raise SystemExit("Enter the 10-digit mobile number without +91.")
+    seed = "".join(values["TOTP_SECRET"].split()).upper().rstrip("=")
+    try:
+        if len(seed) < 16 or seed.isdigit():
+            raise ValueError
+        base64.b32decode(seed + "=" * (-len(seed) % 8))
+    except ValueError:
+        raise SystemExit("Use the authenticator setup key, not the changing OTP.") from None
+    values["TOTP_SECRET"] = seed
     # Reuse the project's TOTP routine in this dedicated process. Intercept
     # its normal save so no token is written before the profile check.
     for name in list(os.environ):
@@ -38,6 +63,8 @@ def login(values):
         if not values[field]:
             raise ValueError(field)
         os.environ["UPSTOX_" + field] = values[field]
+    # The shared wrapper requires this legacy field. The SDK permits the PIN.
+    os.environ["UPSTOX_PASSWORD"] = values.get("PASSWORD") or values["PIN"]
     import config
     config.DATA_DIR = str(ROOT)
     config.LOG_DIR = str(ROOT)
@@ -90,7 +117,7 @@ def main():
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
             session = login(values)
     except Exception as exc:
-        raise SystemExit(f"Account 2 login failed ({type(exc).__name__}). No session saved.") from None
+        raise SystemExit(f"Account 2 failed at {failure(exc)}. No session saved.") from None
     if setup:
         save(path, values)
     save(ROOT / "session.json", session)
