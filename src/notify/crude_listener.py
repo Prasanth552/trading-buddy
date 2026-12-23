@@ -351,9 +351,9 @@ def _close_paper_trade(trade_id: int, exit_price: float, reason: str) -> None:
             peak = _peak_net.get(row["id"])
 
             conn.execute(
-                "UPDATE trades SET status = ?, exit_price = ?, pnl = ?, charges = 0, peak_price = ?, ts_exit = ? WHERE id = ?",
+                "UPDATE trades SET status = ?, exit_price = ?, pnl = ?, charges = 0, peak_price = ?, ts_exit = ?, exit_reason = ? WHERE id = ?",
                 (status, exit_price, gross_pnl, peak,
-                 now_ist().isoformat(timespec="seconds"), row["id"]),
+                 now_ist().isoformat(timespec="seconds"), reason, row["id"]),
             )
 
             log.info("[CRUDE] Paper close (id=%d) %s: entry=%.2f exit=%.2f pnl=%.2f reason=%s",

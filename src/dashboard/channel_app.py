@@ -961,10 +961,15 @@ def api_close_trade(trade_id: int) -> JSONResponse:
     charges = calc_charges(row["price"], exit_price, row["qty"])
     net_pnl = gross_pnl - charges["total"]
 
+    from src.utils.market_calendar import now_ist
     with db.get_conn() as conn:
         conn.execute(
-            "UPDATE trades SET status='CLOSED', exit_price=?, pnl=?, charges=? WHERE id=?",
-            (exit_price, net_pnl, charges["total"], trade_id))
+            "UPDATE trades SET status='CLOSED', exit_price=?, pnl=?, charges=?, ts_exit=?, exit_reason=? WHERE id=?",
+            (exit_price, net_pnl, charges["total"], now_ist().isoformat(timespec="seconds"),
+             "manual_dashboard", trade_id))
+    import logging
+    logging.getLogger("trading_buddy.dashboard").warning(
+        "MANUAL CLOSE via dashboard: trade=%d exit=%.2f pnl=%.2f", trade_id, exit_price, net_pnl)
     return JSONResponse({"closed": True, "trade_id": trade_id,
                          "exit_price": exit_price, "pnl": round(net_pnl, 2)})
 
