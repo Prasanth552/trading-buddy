@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew CH3 second account on weekday mornings
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:30:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

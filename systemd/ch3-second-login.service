@@ -1,0 +1,13 @@
+[Unit]
+Description=CH3 second Upstox account daily login only
+After=network-online.target
+ConditionPathExists=/home/pklprasanth522/.config/trading-buddy-ch3-second/credentials.json
+
+[Service]
+Type=oneshot
+User=pklprasanth522
+WorkingDirectory=/home/pklprasanth522/Trading-Buddy
+Environment=PYTHONPATH=.
+UMask=0077
+ExecStart=/home/pklprasanth522/Trading-Buddy/.venv/bin/python3 scripts/ch3_second_login.py
+TimeoutStartSec=120
