@@ -42,18 +42,37 @@ def verify(expected, profile):
         raise SystemExit("Check account activation and NFO/BFO permissions. No session saved.")
 
 
-def login(values):
-    mobile = values["MOBILE"]
-    if len(mobile) != 10 or not mobile.isdigit():
-        raise SystemExit("Enter the 10-digit mobile number without +91.")
-    seed = "".join(values["TOTP_SECRET"].split()).upper().rstrip("=")
+def check_authenticator(seed):
+    import pyotp
+    import time
+    totp = pyotp.TOTP(seed)
+    for _ in range(3):
+        code = getpass.getpass("Account 2 authenticator code (6 digits, local check only): ").strip()
+        now = int(time.time())
+        if totp.verify(code, for_time=now):
+            print("Local check passed. Waiting for a fresh code before login.", flush=True)
+            time.sleep(31 - now % 30)
+            return
+        print("No match. Check the account and enter a fresh code. No broker request sent.")
+    raise SystemExit("Check the account 2 setup key and phone clock. No login attempted.")
+
+
+def normalize_seed(raw):
+    seed = "".join(raw.split()).upper().rstrip("=")
     try:
         if len(seed) < 16 or seed.isdigit():
             raise ValueError
         base64.b32decode(seed + "=" * (-len(seed) % 8))
     except ValueError:
         raise SystemExit("Use the authenticator setup key, not the changing OTP.") from None
-    values["TOTP_SECRET"] = seed
+    return seed
+
+
+def login(values):
+    mobile = values["MOBILE"]
+    if len(mobile) != 10 or not mobile.isdigit():
+        raise SystemExit("Enter the 10-digit mobile number without +91.")
+    values["TOTP_SECRET"] = normalize_seed(values["TOTP_SECRET"])
     # Reuse the project's TOTP routine in this dedicated process. Intercept
     # its normal save so no token is written before the profile check.
     for name in list(os.environ):
@@ -114,6 +133,8 @@ def main():
         raise SystemExit("Invalid second account.")
     logging.disable(logging.CRITICAL)
     try:
+        if setup:
+            check_authenticator(normalize_seed(values["TOTP_SECRET"]))
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
             session = login(values)
     except Exception as exc:
