@@ -106,6 +106,28 @@ def _connect() -> sqlite3.Connection:
 
 
 @contextmanager
+def get_read_conn() -> Iterator[sqlite3.Connection]:
+    """Open a short-lived read-only connection for dashboards and reports.
+
+    Dashboard reads must not wait behind a paper-trader write transaction.  A
+    read-only WAL connection sees the latest committed snapshot without
+    changing journal state, and fails quickly if the database is unavailable.
+    Writers continue to use :func:`get_conn` with its longer retry window.
+    """
+    os.makedirs(config.DATA_DIR, exist_ok=True)
+    conn = sqlite3.connect(
+        f"file:{config.DB_PATH}?mode=ro", uri=True, timeout=0.5
+    )
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 500;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+@contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
     """Context-managed connection that commits on success, rolls back on error."""
     conn = _connect()

@@ -258,7 +258,7 @@ def _ensure_db():
 
 def _rows(query: str, params: tuple = ()) -> list[dict[str, Any]]:
     _ensure_db()
-    with db.get_conn() as conn:
+    with db.get_read_conn() as conn:
         return [dict(r) for r in conn.execute(query, params).fetchall()]
 
 
@@ -278,7 +278,7 @@ def api_stats(channel: str = "ch1") -> JSONResponse:
     _ensure_db()
     cf = _ch_filter(channel)
     today_iso = mc.now_ist().date().isoformat()
-    with db.get_conn() as conn:
+    with db.get_read_conn() as conn:
         row = conn.execute(f"""SELECT
             COUNT(*) AS total,
             SUM(CASE WHEN status='OPEN' THEN 1 ELSE 0 END) AS open_count,
@@ -350,8 +350,7 @@ def api_all(channel: str = "ch1", compact: bool = False) -> JSONResponse:
     _ensure_db()
     cf = _ch_filter(channel)
     today_iso = mc.now_ist().date().isoformat()
-    with db.get_conn() as conn:
-        conn.execute("BEGIN")
+    with db.get_read_conn() as conn:
         stats_row = conn.execute(f"""SELECT
             COUNT(*) AS total,
             SUM(CASE WHEN status='OPEN' THEN 1 ELSE 0 END) AS open_count,
@@ -418,7 +417,7 @@ def api_ltp(channel: str = "ch1") -> JSONResponse:
     """Fetch live LTP for all open channel trades — uses WebSocket feed first, REST fallback."""
     _ensure_db()
     cf = _ch_filter(channel)
-    with db.get_conn() as conn:
+    with db.get_read_conn() as conn:
         rows = conn.execute(
             f"SELECT id, broker_key FROM trades WHERE {cf} "
             "AND status = 'OPEN' AND broker_key IS NOT NULL"
@@ -1782,7 +1781,12 @@ function wsConnect(){
   _ws=new WebSocket(proto+'//'+location.host+'/ws');
   const socket=_ws;
   lastTick=Date.now();
-  socket.onopen=()=>{_wsRetry=1000};
+  socket.onopen=()=>{
+    _wsRetry=1000;
+    // Show the real transport state immediately; the initial data request may
+    // still be loading, especially while a listener is committing a trade.
+    statusText('Live · loading',true);
+  };
   socket.onmessage=e=>{
     if(socket!==_ws||document.hidden)return;
     try{
