@@ -38,6 +38,7 @@ _API_CACHE_TTL = 10  # seconds
 # WebSocket hub — push updates to all connected clients
 # ---------------------------------------------------------------------------
 _ws_clients: set[WebSocket] = set()
+_ws_last_message: dict | None = None
 
 
 async def _ws_broadcast(data: dict) -> None:
@@ -55,6 +56,22 @@ async def _ws_broadcast(data: dict) -> None:
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     _ws_clients.add(websocket)
+    # A newly opened dashboard should not wait for the next 3-second loop
+    # tick.  Reuse the latest snapshot when available; otherwise build one
+    # once in a worker thread without blocking the event loop.
+    try:
+        message = _ws_last_message
+        if message is None:
+            payload, live_data = await asyncio.wait_for(
+                asyncio.to_thread(_read_stats), timeout=5
+            )
+            message = {"type": "tick", "channels": payload,
+                       "now": mc.now_ist().strftime("%Y-%m-%d %H:%M:%S IST")}
+            if live_data:
+                message["live_strategies"] = live_data
+        await websocket.send_text(json.dumps(message))
+    except Exception:
+        pass
     try:
         while True:
             await websocket.receive_text()
@@ -66,9 +83,10 @@ async def websocket_endpoint(websocket: WebSocket):
 
 async def _ws_stats_loop():
     """Background task: push trade stats to WebSocket clients every 3s."""
+    global _ws_last_message
     while True:
-        await asyncio.sleep(3)
         if not _ws_clients:
+            await asyncio.sleep(3)
             continue
         try:
             payload, live_data = await asyncio.to_thread(_read_stats)
@@ -76,9 +94,11 @@ async def _ws_stats_loop():
                    "now": mc.now_ist().strftime("%Y-%m-%d %H:%M:%S IST")}
             if live_data:
                 msg["live_strategies"] = live_data
+            _ws_last_message = msg
             await _ws_broadcast(msg)
         except Exception:
             pass
+        await asyncio.sleep(3)
 
 
 async def _ws_ltp_loop():
