@@ -231,13 +231,10 @@ def _read_stats():
             row[key] = round(row[key], 2)
         ch = row.pop("ch")
         payload[ch] = row
-    try:
-        from src.strategy.intraday_tracker import get_live_summary
-        summary = get_live_summary()
-        if any(d.get("status") == "LIVE" for d in summary.values()):
-            return payload, summary
-    except Exception:
-        pass
+    # Strategy positions have their own endpoint and refresh timer.  Do not
+    # initialize/query that separate database on every channel heartbeat: it
+    # made the normal dashboard appear offline whenever the strategy DB was
+    # busy.
     return payload, None
 
 
