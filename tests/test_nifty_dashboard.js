@@ -29,7 +29,7 @@ const today='2026-12-24';
 ctx.niftyData={today,days:[
   {day:today,asof:'10:00',pct:0.4,filtered:true,nifty_all:[leg],nifty035:[],
    nifty_floor_1k:[{...leg,floor:1000,status:'FLOOR',exit:'09:35:10',net:980,gross:1040}],
-   nifty_floor_2k:[leg]},
+   nifty_floor_2k:[leg],nifty_floor_4k_8lot:[{...leg,qty:520,floor:8000,net:8100,gross:8300}]},
   {day:'2026-12-23',pct:0.4,nifty_all:[{...leg,status:'SL',exit:'10:00',net:-30,gross:30}]}
 ]};
 ctx.chooseNifty('nifty_all');
@@ -53,5 +53,12 @@ assert.doesNotMatch($('hw').innerHTML,/₹920/);
 ctx.chooseNifty('nifty_floor_2k');
 assert.match($('ow').innerHTML,/Inactive/);
 assert.equal($('hc').textContent,0);
+ctx.chooseNifty('nifty_floor_4k_8lot');
+assert.match($('niftyRule').textContent,/₹4,000 steps/);
+assert.match($('ow').innerHTML,/520/);
+assert.match($('ow').innerHTML,/₹8,000/);
+assert.equal(ctx.snapshots.get('nifty').stats.today_pnl,8100);
+ctx.chooseNifty('nifty_floor_2k');
+assert.equal(ctx.AT[0].qty,65);
 ctx.rO([{...leg,id:1,price:100}]);
 assert.match($('ow').innerHTML,/Close Position/);

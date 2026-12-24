@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from unittest import TestCase
 
-from src.notify.nifty_open import FLOORS, mark_position, replay
+from src.notify.nifty_open import EIGHT_LOTS, FLOORS, mark_position, replay
 from unittest.mock import patch
 from src.notify.nifty_rules import advance_floor, calc_charges, signal
 from src.notify.nifty_open import new_leg, observe
@@ -22,6 +22,25 @@ class TestNiftyPaper(TestCase):
         self.assertEqual(state["nifty035"], [])
         self.assertEqual(state["nifty_all"][0]["buy"],102)
         self.assertIsNot(state["nifty_floor_1k"][0],state["nifty_floor_2k"][0])
+        self.assertEqual(state[EIGHT_LOTS][0]["qty"], 520)
+        self.assertEqual(state["touch"]["qty"], 65)
+        self.assertEqual(state["nifty_floor_2k"][0]["qty"], 65)
+
+    def test_eight_lot_touch_restart_and_net_steps(self):
+        t = datetime(2026,12,24,9,15)
+        bars = {t:(25300,25200,25240), t+timedelta(minutes=1):(25360,25290,25355)}
+        touch = new_leg(25300, "CE", t.date(), 65, "09:17:15", 100, 25300,25300,25200)
+        def restored():
+            return replay(bars, None, 25000, 4000, touch=touch, channel=EIGHT_LOTS)[0]
+        leg = restored()
+        self.assertEqual(leg["qty"], 520)
+        for price, floor in [(108,0),(109,4000),(115,4000),(116,8000),(124,12000)]:
+            self.assertFalse(mark_position(leg,price,"09:18",4000))
+            self.assertEqual(leg.get("floor",0),floor)
+        self.assertTrue(mark_position(leg,123,"09:19",4000))
+        self.assertEqual(leg["status"], "FLOOR")
+        self.assertEqual(restored()["qty"],520)
+        self.assertNotIn("floor",touch)
 
     def test_wicks_gaps_and_retests(self):
         self.assertEqual(signal(100, 90, None, (101, 91, 99)), (None, None))
@@ -68,10 +87,13 @@ class TestNiftyPaper(TestCase):
             return t.date(), 65, {k: (0, 0, 100) for k in bars}
         samples = {("NIFTY 25300 CE", "09:18"): [("09:18:05", 120), ("09:18:10", 115)]}
         def run():
-            return [replay(bars, option, 25000, floor, samples)
-                    for floor in (None, *FLOORS.values())]
-        original, one, two = run()
-        self.assertEqual([original, one, two], run())
+            return [replay(bars, option, 25000, floor, samples, channel=key)
+                    for key,floor in [(None,None), *FLOORS.items()]]
+        original, one, two, eight = run()
+        self.assertEqual([original, one, two, eight], run())
+        self.assertEqual((eight[0]["qty"],eight[0]["floor"],eight[0]["status"]),(520,8000,"FLOOR"))
+        reversed_rows = replay(bars,option,25000,4000,channel=EIGHT_LOTS)
+        self.assertEqual([r["qty"] for r in reversed_rows],[520,520])
         self.assertEqual([r["status"] for r in original], ["SL", "OPEN"])
         self.assertEqual([r["status"] for r in two], ["SL", "OPEN"])
         self.assertEqual(len(one), 1)

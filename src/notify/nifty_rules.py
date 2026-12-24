@@ -10,10 +10,11 @@ def calc_charges(buy, sell, qty):
                            turnover * .000001 + b * .00003, 2)}
 
 
-def advance_floor(net, threshold, prior):
+def advance_floor(net, threshold, prior, step=1000):
     if net < threshold:
         return prior
-    return max(prior, threshold + (round(net * 100) - threshold * 100) // 100000 * 1000)
+    steps = (round(net * 100) - threshold * 100) // (step * 100)
+    return max(prior, threshold + steps * step)
 
 
 def signal(high, low, side, bar):

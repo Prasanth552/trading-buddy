@@ -105,6 +105,7 @@ MAX_DAILY_LOSS_PER_STRATEGY = {
     "nifty_all": 25000,
     "nifty_floor_1k": 25000,
     "nifty_floor_2k": 25000,
+    "nifty_floor_4k_8lot": 25000,
     "cepe": 25000,
     "ch1": 25000,
     "ch1b": 25000,

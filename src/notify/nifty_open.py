@@ -16,7 +16,15 @@ from src.notify.nifty_rules import advance_floor, calc_charges, signal
 
 INDEX = "NSE_INDEX|Nifty 50"
 CHANNELS = ("nifty035", "nifty_all")
-FLOORS = {"nifty_floor_1k": 1000, "nifty_floor_2k": 2000}
+EIGHT_LOTS = "nifty_floor_4k_8lot"
+FLOORS = {"nifty_floor_1k": 1000, "nifty_floor_2k": 2000, EIGHT_LOTS: 4000}
+
+
+def sized_leg(leg, channel):
+    """Always size a fresh copy of the one-lot signal, including on restart."""
+    if channel == EIGHT_LOTS:
+        return dict(leg, qty=leg["qty"] * 8, floor_step=4000)
+    return leg.copy()
 
 
 def mark_position(position, mark, stamp, threshold=None):
@@ -32,7 +40,7 @@ def mark_position(position, mark, stamp, threshold=None):
         position.update(exit=stamp, status="FLOOR")
         return True
     if net >= threshold:
-        position["floor"] = advance_floor(net, threshold, floor)
+        position["floor"] = advance_floor(net, threshold, floor, position.get("floor_step", 1000))
     return False
 
 
@@ -42,7 +50,7 @@ def new_leg(strike, side, expiry, qty, stamp, buy, level, high, low):
                 stop=low if side == "CE" else high, spot=level)
 
 
-def replay(bars, option, limit, threshold=None, samples=None, touch=None, pending=None):
+def replay(bars, option, limit, threshold=None, samples=None, touch=None, pending=None, channel=None):
     """bars maps minute start to (high, low, close). Rebuild after restart."""
     first = min(bars)
     high, low, _ = bars[first]
@@ -60,7 +68,7 @@ def replay(bars, option, limit, threshold=None, samples=None, touch=None, pendin
             side, level = signal(high, low, side, bars[t])
             if touch and touch["entry"][:5] == t.strftime("%H:%M"):
                 side = previous
-                position = touch.copy()
+                position = sized_leg(touch, channel)
                 trades.append(position)
                 strike = int(position["symbol"].split()[1])
                 expiry, qty, premiums = option(strike, side)
@@ -94,11 +102,11 @@ def replay(bars, option, limit, threshold=None, samples=None, touch=None, pendin
         strike = round(spot / 50) * 50
         expiry, qty, premiums = option(strike, side)
         buy = premiums[t][2]
-        position = new_leg(strike, side, expiry, qty, end, buy, spot, high, low)
+        position = sized_leg(new_leg(strike, side, expiry, qty, end, buy, spot, high, low), channel)
         position["source"] = "SL reversal" if trades else "Minute close fallback"
         trades.append(position)
     if not trades and touch:
-        trades.append(touch.copy())
+        trades.append(sized_leg(touch, channel))
     elif not trades and side and pending is not None:
         pending["side"] = side
     return trades
@@ -174,7 +182,7 @@ def snapshot(now, samples=None, touch=None):
                                      touch=touch, pending=pending)
     for channel, threshold in FLOORS.items():
         result[channel] = replay(bars, option, MAX_DAILY_LOSS_PER_STRATEGY[channel],
-                                 threshold, samples, touch)
+                                 threshold, samples, touch, channel=channel)
     result["pending"] = pending.get("side")
     return result
 
@@ -221,7 +229,7 @@ def observe(result, now):
         result.update(touch=leg, pending=None)
         for channel in (*CHANNELS, *FLOORS):
             if channel != "nifty035" or not result["filtered"]:
-                result[channel] = [leg.copy()]
+                result[channel] = [sized_leg(leg, channel)]
         save(str(now.date()), result)
     else:
         for position, threshold in open_floors(result):
