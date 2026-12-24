@@ -98,7 +98,10 @@ async def _ws_ltp_loop():
                 token = load_cached_token()
                 if token:
                     try:
-                        await start_feed(token)
+                        # Never let a broker/WebSocket connection stall the
+                        # dashboard event loop.  The dashboard must remain
+                        # usable even when the broker feed is unavailable.
+                        await asyncio.wait_for(start_feed(token), timeout=5)
                         feed = get_feed()
                     except Exception:
                         pass
@@ -164,7 +167,10 @@ async def _start_live_feed():
 async def _start_ws_push():
     asyncio.create_task(_ws_stats_loop())
     asyncio.create_task(_ws_ltp_loop())
-    asyncio.create_task(_start_live_feed())
+    # Do not connect to Upstox during ASGI startup.  A slow/unreachable broker
+    # feed previously left Uvicorn stuck in "Waiting for application startup"
+    # with port 8001 never listening.  _ws_ltp_loop retries lazily after a
+    # browser has connected, with a bounded timeout.
 
 _CHANNEL_FILTER_BASE = "(symbol LIKE '% % CE' OR symbol LIKE '% % PE')"
 
