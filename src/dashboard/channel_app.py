@@ -204,9 +204,12 @@ _CH_FILTERS = {
 # Keep the existing stream channels and include all visible tabs.
 _STREAM_CHANNELS = ("oeh", "ch1", "ch2", "ch3", "ch5", "crude", "paper", "cepe",
                     "oel", "orb_ce", "orb_pe", "bsq_ce", "bsq_pe", "pdhl", "orf", "aft", "cepe_v3")
+# The heartbeat only needs channel aggregates.  Keep the legacy NULL-channel
+# CH1 symbol guard, but use the indexed channel column for explicit channels;
+# repeating the `% % CE/PE` scan for every branch made WebSocket ticks slow.
 _STREAM_FILTER = " OR ".join(
-    f"(COALESCE(channel,'ch1')='{ch}' AND {_CH_FILTERS[ch]})"
-    for ch in _STREAM_CHANNELS
+    [f"({_CHANNEL_FILTER_BASE} AND (channel IS NULL OR channel = 'ch1'))"]
+    + [f"(channel = '{ch}')" for ch in _STREAM_CHANNELS if ch != "ch1"]
 )
 
 
