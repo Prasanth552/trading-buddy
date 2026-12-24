@@ -3,6 +3,7 @@
 import argparse, hashlib, json, os, requests
 from datetime import date, timedelta, datetime
 from zoneinfo import ZoneInfo
+from src.notify.nifty_rules import signal
 
 IST=ZoneInfo('Asia/Kolkata'); BASE='https://api-t1.fyers.in/data/history'
 CACHE=os.environ.get('FYERS_BACKTEST_CACHE','data/backtest_cache/fyers')
@@ -28,13 +29,8 @@ def replay(day, raw):
     if (hi-lo)/hi*100>=0.35: return []
     side=entry=None; results=[]
     for c in candles[1:]:
-        if side is None:
-            if c[2]>hi: side='CE'
-            elif c[3]<lo: side='PE'
-            else: continue
-            continue
         if entry is None:
-            if (side=='CE' and c[3]<=hi) or (side=='PE' and c[2]>=lo): entry=c[4]
+            side,entry=signal(hi,lo,side,c[2:5])
             continue
         sl=(side=='CE' and c[4]<lo) or (side=='PE' and c[4]>hi)
         if sl:

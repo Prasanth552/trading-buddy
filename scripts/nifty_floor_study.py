@@ -1,0 +1,154 @@
+"""Run python3 -m scripts.nifty_floor_study from repo root with the FYERS study cache."""
+import json
+import os
+import sys
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
+
+from strategy_lab import market as m
+from src.notify.nifty_rules import advance_floor, calc_charges, signal
+from src.notify.channel_listener import MAX_DAILY_LOSS_PER_STRATEGY
+
+ROOT = Path(os.getenv("NIFTY_STUDY", "../ch1-audit/floor6"))
+START, END = date(2026, 11, 20), date(2026, 12, 24)
+LEVELS = (1000, 1500, 2000, 2500, 3000)
+LIMIT = MAX_DAILY_LOSS_PER_STRATEGY["nifty_floor_2k"]
+QTY = 130
+OFFLINE = "--fetch" not in sys.argv
+
+
+def load():
+    spot = m.spot(True)
+    spot.update(m.bars(set(map(tuple, json.loads((ROOT / "spot.json").read_text())))))
+    expiries = m.expiries(True) + [date(2026, 12, 22), date(2026, 12, 29)]
+    fast = defaultdict(dict)
+    for path in ROOT.glob("index5_*.json"):
+        for ts, o, h, l, c, *_ in json.loads(path.read_text()):
+            fast[datetime.fromtimestamp(ts, m.IST).date()][ts] = (o, h, l, c)
+    sessions = {d: spot[d] for d in sorted(spot) if START <= d <= END}
+    assert len(sessions) == 24
+    for day, bars in sessions.items():
+        base = int(datetime.combine(day, datetime.min.time(), m.IST).timestamp()) + 33300
+        for i in range(375):
+            group = [fast[day][base+i*60+j] for j in range(0,60,5)]
+            assert group[-1][3] == bars[i][3], (day,i)
+    return sessions, expiries, fast
+
+
+@lru_cache(12)
+def premium(expiry, strike, side):
+    name = f"contracts_{expiry}.json"
+    path = m.ROOT / "cache" / name
+    if expiry > END:
+        path = ROOT / "dec.json"
+    elif not path.exists():
+        path = ROOT / name
+    symbol, = [s for s in json.loads(path.read_text()) if s.endswith(f"{strike}{side}")]
+    params = dict(m.period(expiry - timedelta(days=9), min(END, expiry), symbol), resolution="5S")
+    rows = m.request(symbol.replace(":", "_") + "_5S",
+                     "history" if expiry > END else "fno_historical_data", params, "candles", OFFLINE)
+    return {ts: (o,h,l,c) for ts,o,h,l,c,*_ in rows if c > 0}
+
+
+def net(buy, sell):
+    return round(round((sell-buy)*QTY, 2) - calc_charges(buy,sell,QTY)["total"], 2)
+
+
+def hit(buy, bar, floor, level, order):
+    """Simulate continuous crossing after the open. Gaps fill at the observed open."""
+    o,h,l,c = bar
+    path = [c] if order == "close" else [o,h,l,c] if order == "HL" else [o,l,h,c]
+    for i, price in enumerate(path):
+        value = net(buy, price)
+        if floor and value <= floor:
+            if i:
+                # First tradable premium tick at or below the stop on a descent.
+                lo, hi = round(price*20), round(path[i-1]*20)
+                while hi-lo > 1:
+                    mid = (lo+hi)//2
+                    if net(buy,mid/20) <= floor:
+                        lo = mid
+                    else:
+                        hi = mid
+                price = lo/20
+            return floor, price
+        floor = advance_floor(value, level, floor)
+    return floor, None
+
+
+def run(day, bars, fast, expiry, level, order):
+    assert len(bars) == 375
+    base = int(datetime.combine(day, datetime.min.time(), m.IST).timestamp()) + 33300
+    high, low = bars[0][1:3]
+    side = None
+    for i in range(1,374):
+        side, spot = signal(high, low, side, bars[i][1:4])
+        if spot is not None:
+            break
+    else:
+        return []
+    minute = base + 60*i
+    touch = next((t for t in range(minute, minute+60, 5)
+                  if t in fast and fast[t][2] <= spot <= fast[t][1]), None)
+    if touch is None:
+        raise RuntimeError("Index minute and five-second touch disagree")
+    entry = touch+5
+    source = "5s"
+    trades = []
+    while entry < base+22500:
+        strike = round(spot/50)*50
+        prices = premium(expiry, strike, side)
+        buy = prices[entry-5][3]
+        floor = 0
+        for t in range(entry, base+22500, 5):
+            floor, sell = hit(buy, prices[t], floor, level, order)
+            end = t+5
+            if sell is not None:
+                reason = "FLOOR"
+                break
+            if (end-base)%60:
+                continue
+            close = bars[(end-base)//60-1][3]
+            eod = end == base+22500
+            if eod or (close < low if side == "CE" else close > high):
+                reason = "EOD" if eod else "SL"
+                sell = prices[t][3]
+                break
+        trades.append(dict(entry=entry, exit=end, source=source, expiry=str(expiry),
+                           strike=strike, side=side, buy=buy, sell=sell, floor=floor,
+                           net=net(buy,sell), reason=reason))
+        if reason != "SL" or sum(t["net"] for t in trades) <= -LIMIT:
+            break
+        side = "PE" if side == "CE" else "CE"
+        spot, entry, source = close, end, "reversal"
+    return trades
+
+
+if __name__ == "__main__":
+    sessions, expiries, fast = load()
+    m.CACHE = ROOT
+    output = {order:{level:{} for level in LEVELS} for order in ("HL","LH","close")}
+    errors = []
+    for d,bars in sessions.items():
+        expiry = next(e for e in expiries if e >= d)
+        try:
+            for order, variants in output.items():
+                for level, days in variants.items():
+                    days[str(d)] = run(d,bars,fast[d],expiry,level,order)
+        except (RuntimeError, KeyError) as exc:
+            print("Incomplete", d, exc, flush=True)
+            errors.append(d)
+    if errors:
+        raise SystemExit("Incomplete sessions: "+str(len(errors)))
+    (ROOT/"nov20-dec24.json").write_text(json.dumps(output))
+    for order,variants in output.items():
+        for level,days in variants.items():
+            pnl = [round(t["net"]*100) for trades in days.values() for t in trades]
+            eq = peak = dd = 0
+            for x in pnl:
+                eq += x
+                peak = max(peak,eq)
+                dd = max(dd,peak-eq)
+            print(order,level,len(pnl),sum(x>0 for x in pnl),round(100*sum(x>0 for x in pnl)/len(pnl),2),eq/100,dd/100)

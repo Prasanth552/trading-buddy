@@ -3,9 +3,53 @@ from unittest import TestCase
 
 from src.notify.nifty_open import FLOORS, mark_position, replay
 from unittest.mock import patch
+from src.notify.nifty_rules import advance_floor, calc_charges, signal
+from src.notify.nifty_open import new_leg, observe
 
 
 class TestNiftyPaper(TestCase):
+    def test_pending_quote_arms_only_unfiltered_variants_on_return(self):
+        t = datetime(2026,12,24,9,17,12)
+        state = dict(high=25300, low=25200, filtered=True, pending="CE", nifty035=[])
+        with patch("src.notify.nifty_open.master", return_value=(t.date(),{(25300,"CE"):("key",65)})), \
+             patch("src.notify.nifty_open.quotes", side_effect=[[25301,101],[25300,102]]), \
+             patch("src.notify.nifty_open.mc.now_ist", return_value=t), \
+             patch("src.notify.nifty_open.save") as save:
+            observe(state,t)
+            save.assert_not_called()
+            observe(state,t)
+            save.assert_called_once()
+        self.assertEqual(state["nifty035"], [])
+        self.assertEqual(state["nifty_all"][0]["buy"],102)
+        self.assertIsNot(state["nifty_floor_1k"][0],state["nifty_floor_2k"][0])
+
+    def test_wicks_gaps_and_retests(self):
+        self.assertEqual(signal(100, 90, None, (101, 91, 99)), (None, None))
+        self.assertEqual(signal(100, 90, None, (101, 91, 101)), ("CE", None))
+        self.assertEqual(signal(100, 90, "CE", (99, 95, 96)), (None, None))
+        self.assertEqual(signal(100, 90, "PE", (99, 91, 92)), (None, None))
+        self.assertEqual(signal(100, 90, "PE", (91, 89, 90)), ("PE", 90))
+        self.assertEqual(signal(100, 90, "CE", (101, 100, 101)), ("CE", 100))
+
+    def test_charges_and_half_steps(self):
+        self.assertEqual(advance_floor(2499.99, 1500, 0), 1500)
+        self.assertEqual(advance_floor(2500, 1500, 1500), 2500)
+        self.assertEqual(advance_floor(3999, 2500, 0), 3500)
+        expected = 40 + 150 + 71.06 + .20 + 3 + (40 + 71.06)*.18
+        self.assertEqual(calc_charges(1000, 1000, 100)["total"], round(expected, 2))
+
+    def test_observed_entry_uses_touch_quote_and_excludes_earlier_prices(self):
+        t = datetime(2026, 12, 24, 9, 15)
+        bars = {t+timedelta(minutes=i): b for i,b in enumerate([
+            (25300,25200,25240),(25360,25290,25355),(25350,25250,25255)])}
+        touch = new_leg(25300, "CE", t.date(), 65, "09:17:15", 100, 25300,25300,25200)
+        samples = {(touch["symbol"], "09:17"): [
+            ("09:17:10",180), ("09:17:20",120), ("09:17:25",115)]}
+        rows = replay(bars, lambda k,s:(t.date(),65,{b:(0,0,95) for b in bars}),
+                      25000,1000,samples,touch)
+        self.assertEqual((rows[0]["floor"], rows[0]["exit"], rows[0]["buy"]), (1000,"09:17:25",100))
+        self.assertEqual(touch["status"], "OPEN")
+
     @patch("src.notify.nifty_open.calc_charges", return_value={"total": 50})
     def test_net_steps_and_gap(self, charges):
         position = dict(buy=100, qty=100)

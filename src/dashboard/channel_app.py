@@ -1975,7 +1975,7 @@ function rO(T){
         (t.nifty?'<span class=pos-tag>Floor <b>'+t.floorLabel+'</b></span>':'<span class=pos-tag>TGT <b>'+(t.target_price||'-')+'</b></span>')+
         '<span class=pos-tag>Qty <b>'+t.qty+'</b></span>'+
       '</div>'+
-      (t.nifty?'<div class=tc-meta>Paper · '+t.expiry+' · '+t.checked+' IST · Est. net</div>':
+      (t.nifty?'<div class=tc-meta>Paper · '+t.expiry+' · '+t.checked+' IST · Est. net · '+(t.source||'Legacy entry')+'</div>':
       '<button class=pos-close onclick="cp('+t.id+",\'"+t.symbol.replace(/'/g,'')+"\')"+'"">Close Position</button>')+
     '</div>'
   }).join('');
@@ -2039,7 +2039,7 @@ function rH(T){
           '<div class=tc-item>Net P&L <b class="'+pc(netPnl)+'">'+inr(netPnl)+'</b></div>'+
           (t.nifty?'<div class=tc-item>Expiry <b>'+t.expiry+'</b></div>':'<div class=tc-item>Broker <b style="font-size:9px;word-break:break-all">'+(t.broker_key||'-')+'</b></div>')+
         '</div>'+
-        '<div class="tc-reason '+ex.c+'">'+ex.t+'</div>'+
+        '<div class="tc-reason '+ex.c+'">'+ex.t+(t.nifty?' · '+(t.source||'Legacy entry')+' · '+t.entry+' → '+t.exit+' IST':'')+'</div>'+
       '</div>'+
     '</div>'
   }).join('');

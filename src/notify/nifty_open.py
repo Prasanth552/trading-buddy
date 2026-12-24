@@ -11,7 +11,8 @@ import requests
 
 from src.storage import db
 from src.utils import market_calendar as mc
-from src.notify.channel_listener import MAX_DAILY_LOSS_PER_STRATEGY, calc_charges
+from src.notify.channel_listener import MAX_DAILY_LOSS_PER_STRATEGY
+from src.notify.nifty_rules import advance_floor, calc_charges, signal
 
 INDEX = "NSE_INDEX|Nifty 50"
 CHANNELS = ("nifty035", "nifty_all")
@@ -31,11 +32,17 @@ def mark_position(position, mark, stamp, threshold=None):
         position.update(exit=stamp, status="FLOOR")
         return True
     if net >= threshold:
-        position["floor"] = max(floor, int(net // 1000) * 1000)
+        position["floor"] = advance_floor(net, threshold, floor)
     return False
 
 
-def replay(bars, option, limit, threshold=None, samples=None):
+def new_leg(strike, side, expiry, qty, stamp, buy, level, high, low):
+    return dict(symbol=f"NIFTY {strike} {side}", expiry=str(expiry), qty=qty,
+                entry=stamp, buy=buy, mark=buy, gross=0, net=0, status="OPEN",
+                stop=low if side == "CE" else high, spot=level)
+
+
+def replay(bars, option, limit, threshold=None, samples=None, touch=None, pending=None):
     """bars maps minute start to (high, low, close). Rebuild after restart."""
     first = min(bars)
     high, low, _ = bars[first]
@@ -48,13 +55,25 @@ def replay(bars, option, limit, threshold=None, samples=None):
         h, l, spot = bars[t]
         end = (t + timedelta(minutes=1)).strftime("%H:%M")
         eod = end == "15:30"
-        if not side:
-            side = "CE" if h > high else "PE" if l < low else None
-            continue
+        if not position:
+            previous = side
+            side, level = signal(high, low, side, bars[t])
+            if touch and touch["entry"][:5] == t.strftime("%H:%M"):
+                side = previous
+                position = touch.copy()
+                trades.append(position)
+                strike = int(position["symbol"].split()[1])
+                expiry, qty, premiums = option(strike, side)
+            elif level is None:
+                continue
+            else:
+                spot = level
         if position:
             stopped = spot < low if side == "CE" else spot > high
             if threshold:
                 for stamp, price in (samples or {}).get((position["symbol"], t.strftime("%H:%M")), ()):
+                    if stamp <= position["entry"]:
+                        continue
                     if mark_position(position, price, stamp, threshold):
                         return trades
             if not (stopped or eod or t == last or threshold):
@@ -70,17 +89,18 @@ def replay(bars, option, limit, threshold=None, samples=None):
             if eod or realized <= -limit:
                 break
             side = "PE" if side == "CE" else "CE"
-        elif (l > high if side == "CE" else h < low):
-            continue
         if eod:
             break
         strike = round(spot / 50) * 50
         expiry, qty, premiums = option(strike, side)
         buy = premiums[t][2]
-        position = dict(symbol=f"NIFTY {strike} {side}", expiry=str(expiry), qty=qty,
-                        entry=end, buy=buy, mark=buy, gross=0, net=0, status="OPEN",
-                        stop=low if side == "CE" else high, spot=spot)
+        position = new_leg(strike, side, expiry, qty, end, buy, spot, high, low)
+        position["source"] = "SL reversal" if trades else "Minute close fallback"
         trades.append(position)
+    if not trades and touch:
+        trades.append(touch.copy())
+    elif not trades and side and pending is not None:
+        pending["side"] = side
     return trades
 
 
@@ -115,7 +135,7 @@ def data_token():
     return token
 
 
-def snapshot(now, samples=None):
+def snapshot(now, samples=None, touch=None):
     token = data_token()
     start = now.replace(hour=9, minute=15, second=0, microsecond=0)
     cutoff = min(now.replace(second=0, microsecond=0), start + timedelta(minutes=375))
@@ -144,14 +164,18 @@ def snapshot(now, samples=None):
     result = dict(high=high, low=low, pct=(high-low)*100/high, asof=cutoff.strftime("%H:%M"))
     # Compare in paise so an opening range of exactly 0.35% is excluded.
     result["filtered"] = round((high-low)*100) * 10000 >= round(high*100) * 35
+    pending = {}
+    result["touch"] = touch
     for channel in CHANNELS:
         if channel == "nifty035" and result["filtered"]:
             result[channel] = []
         else:
-            result[channel] = replay(bars, option, MAX_DAILY_LOSS_PER_STRATEGY[channel])
+            result[channel] = replay(bars, option, MAX_DAILY_LOSS_PER_STRATEGY[channel],
+                                     touch=touch, pending=pending)
     for channel, threshold in FLOORS.items():
         result[channel] = replay(bars, option, MAX_DAILY_LOSS_PER_STRATEGY[channel],
-                                 threshold, samples)
+                                 threshold, samples, touch)
+    result["pending"] = pending.get("side")
     return result
 
 
@@ -162,19 +186,47 @@ def open_floors(result):
             yield trades[-1], threshold
 
 
-def sample_price(result, now):
-    # Until either variant exits both follow the same ATM leg.
-    position, _ = next(open_floors(result))
-    _, strike, side = position["symbol"].split()
-    key, _ = master(now.date())[1][int(strike), side]
+def quotes(keys):
     response = requests.get("https://api.upstox.com/v2/market-quote/ltp",
-                            params={"instrument_key": key},
+                            params={"instrument_key": ",".join(keys)},
                             headers={"Authorization": "Bearer " + data_token()}, timeout=4)
     response.raise_for_status()
-    for item in response.json()["data"].values():
-        if item.get("instrument_token") == key and item.get("last_price", 0) > 0:
-            return position["symbol"], item["last_price"]
-    raise ValueError("Missing NIFTY option quote")
+    prices = {item["instrument_token"]: item["last_price"]
+              for item in response.json()["data"].values() if item.get("last_price", 0) > 0}
+    return [prices[key] for key in keys]
+
+
+def observe(result, now):
+    side = result.get("pending")
+    expiry, contracts = master(now.date())
+    if side:
+        level = result["high" if side == "CE" else "low"]
+        strike = round(level / 50) * 50
+        key, qty = contracts[strike, side]
+        index, price = quotes([INDEX, key])
+    else:
+        position, _ = next(open_floors(result))
+        symbol = position["symbol"]
+        _, strike, kind = symbol.split()
+        price, = quotes([contracts[int(strike), kind][0]])
+    observed = mc.now_ist()
+    if observed.strftime("%Y-%m-%d %H:%M") != now.strftime("%Y-%m-%d %H:%M"):
+        return
+    stamp = observed.strftime("%H:%M:%S")
+    if side:
+        if (side == "CE" and index > level) or (side == "PE" and index < level):
+            return
+        leg = new_leg(strike, side, expiry, qty, stamp, price, level, result["high"], result["low"])
+        leg["source"] = "Observed retest"
+        result.update(touch=leg, pending=None)
+        for channel in (*CHANNELS, *FLOORS):
+            if channel != "nifty035" or not result["filtered"]:
+                result[channel] = [leg.copy()]
+        save(str(now.date()), result)
+    else:
+        for position, threshold in open_floors(result):
+            mark_position(position, price, stamp, threshold)
+        save(str(now.date()), result, (symbol, stamp, price))
 
 
 def save(day, result, sample=None):
@@ -211,7 +263,10 @@ def main():
             try:
                 day = str(now.date())
                 samples = read_samples(day)
-                result = snapshot(now, samples)
+                with db.get_conn() as conn:
+                    row = conn.execute("SELECT payload FROM nifty_paper WHERE day=?", (day,)).fetchone()
+                touch = json.loads(row[0]).get("touch") if row else None
+                result = snapshot(now, samples, touch)
                 # Restore observations already recorded this minute after restart.
                 for position, threshold in open_floors(result):
                     for stamp, price in samples.get((position["symbol"], result["asof"]), ()):
@@ -223,16 +278,10 @@ def main():
                 logging.exception("NIFTY paper refresh incomplete, retrying")
                 time.sleep(10)
         if (completed == minute and minute.strftime("%H:%M") < "15:30"
-                and time.monotonic() >= next_poll and any(open_floors(result))):
-            next_poll = time.monotonic() + 5
+                and time.monotonic() >= next_poll and (result.get("pending") or any(open_floors(result)))):
             try:
-                symbol, price = sample_price(result, now)
-                observed = mc.now_ist()
-                if observed.replace(second=0, microsecond=0) == minute:
-                    stamp = observed.strftime("%H:%M:%S")
-                    for position, threshold in open_floors(result):
-                        mark_position(position, price, stamp, threshold)
-                    save(day, result, (symbol, stamp, price))
+                observe(result, now)
+                next_poll = time.monotonic() + 1
             except Exception:
                 logging.exception("NIFTY floor quote unavailable")
                 # Rebuild from committed samples if a write failed mid-update.
