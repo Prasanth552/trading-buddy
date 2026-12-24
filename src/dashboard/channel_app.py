@@ -1498,18 +1498,17 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   #cv{height:150px}.tc-sym{font-size:12px}
 }
 @media(max-width:420px){#chips{grid-template-columns:repeat(2,minmax(0,1fr))}}
-#niftyPanel{max-width:1192px;margin:auto;padding:16px 16px 90px}
+#niftyPanel{max-width:1192px;margin:auto;padding:8px 12px 0}
 #cepeSubtabs{display:flex;gap:6px;padding:8px 12px 0;max-width:1192px;margin:auto}
 #cepeSubtabs[hidden]{display:none}
 .subtab{border:1px solid var(--bd);background:var(--sf);color:var(--mt);border-radius:999px;padding:7px 14px;font-size:12px;cursor:pointer}
 .subtab.active{background:var(--ac);border-color:var(--ac);color:#10212a;font-weight:700}
-#niftyPanel .choices{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
-#niftyPanel .subtab{flex:1;min-height:42px;padding:7px 6px;white-space:nowrap}
-#niftyPanel label{font-size:13px;color:var(--mt)}
-#niftyPanel .tab{min-height:48px;text-align:center}
-#niftyPanel article{background:var(--sf);border:1px solid var(--bd);border-radius:14px;padding:16px;margin:12px 0}
-#niftyPanel p{color:var(--mt);font-size:13px;line-height:1.7;margin:8px 0}
-#niftyPanel .leg{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:12px 0;border-top:1px solid var(--bd);font-size:13px}
+#niftyPanel .choices{display:flex;gap:6px;flex-wrap:wrap}
+#niftyPanel .subtab{padding:8px 10px}
+#niftyPanel label,#niftyPanel details,#niftyRule{color:var(--mt);font-size:12px;line-height:1.6}
+#niftyPanel label:not([hidden]){display:block;margin-top:6px}
+#niftyPanel summary{cursor:pointer}
+#niftyRule{margin:5px 0}
 </style></head><body>
 
 <div class=hdr>
@@ -1546,9 +1545,8 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   </div>
   <label id=niftyFilterLabel><input type=checkbox id=niftyFilter onchange="chooseNifty('nifty_all')"> Apply 0.35% opening range filter</label>
   <p id=niftyRule></p>
-  <strong>NIFTY 50 · First minute · Paper only</strong>
-  <p>Nearest expiry ATM · 1 lot · Reverse on index SL · Exit by 15:30 IST</p>
-  <div id=niftyRows aria-live=polite></div>
+  <div id=niftyNotice role=status></div>
+  <details><summary id=niftySummary>Opening range · IST</summary><div id=niftyRows></div></details>
 </section>
 <div class=wrap id=overview>
 
@@ -1890,7 +1888,7 @@ function switchView(v){
   document.querySelector('.chips').style.display='';
   document.querySelector('.wrap:not(#stratView):not(#stocksView):not(#forexView)').style.display='';
   if(v==='scan'){switchCh('ch5')}
-  else{if(CH==='nifty')$('overview').style.display='none';load()}
+  else{load()}
 }
 
 function rHero(s){
@@ -1963,9 +1961,9 @@ function rO(T){
   const O=T.filter(t=>t.status==='OPEN');$('oc').textContent=O.length;
   if(!O.length){$('ow').innerHTML='<div class=empty>No open positions</div>';return}
   $('ow').innerHTML=O.map(t=>{
-    const cmp=LTP[t.id];
+    const cmp=t.nifty?t.mark:LTP[t.id];
     const cmpStr=cmp!=null?cmp.toFixed(2):'--';
-    const upnl=cmp!=null?(cmp-t.price)*t.qty:null;
+    const upnl=t.nifty?t.pnl:cmp!=null?(cmp-t.price)*t.qty:null;
     const upnlStr=upnl!=null?inr(upnl):'--';
     const cls=upnl!=null?pc(upnl):'';
     return '<div class=pos-card data-tid="'+t.id+'">'+
@@ -1973,11 +1971,12 @@ function rO(T){
       '<div class=pos-row>'+
         '<span class=pos-tag>Entry <b>'+t.price+'</b></span>'+
         '<span class=pos-tag>CMP <b class="ltp-val" data-v="'+(cmp||0)+'">'+cmpStr+'</b></span>'+
-        '<span class=pos-tag>SL <b>'+t.stop_price+'</b></span>'+
-        '<span class=pos-tag>TGT <b>'+(t.target_price||'-')+'</b></span>'+
+        '<span class=pos-tag>'+(t.nifty?'Index SL':'SL')+' <b>'+t.stop_price+'</b></span>'+
+        (t.nifty?'<span class=pos-tag>Floor <b>'+t.floorLabel+'</b></span>':'<span class=pos-tag>TGT <b>'+(t.target_price||'-')+'</b></span>')+
         '<span class=pos-tag>Qty <b>'+t.qty+'</b></span>'+
       '</div>'+
-      '<button class=pos-close onclick="cp('+t.id+",\'"+t.symbol.replace(/'/g,'')+"\')"+'"">Close Position</button>'+
+      (t.nifty?'<div class=tc-meta>Paper · '+t.expiry+' · '+t.checked+' IST · Est. net</div>':
+      '<button class=pos-close onclick="cp('+t.id+",\'"+t.symbol.replace(/'/g,'')+"\')"+'"">Close Position</button>')+
     '</div>'
   }).join('');
 }
@@ -2020,7 +2019,7 @@ function rH(T){
     const slP=t.stop_price!=null?t.stop_price.toFixed(2):'-';
     const tgtP=t.target_price!=null?t.target_price.toFixed(2):'-';
     const ch=t.charges!=null?'₹'+Math.abs(Math.round(t.charges)).toLocaleString('en-IN'):'-';
-    const netPnl=t.pnl!=null&&t.charges!=null?t.pnl-t.charges:t.pnl;
+    const netPnl=t.nifty?t.pnl:t.pnl!=null&&t.charges!=null?t.pnl-t.charges:t.pnl;
     return '<div class=trade-card data-trade="'+t.id+'" tabindex=0 role=button onkeydown="if(event.key===&quot;Enter&quot;)togCard(this)" onclick="togCard(this)">'+
       '<div class=tc-top>'+
         '<div class="tc-icon '+(isW?'w':'l')+'">'+(isW?'W':'L')+'</div>'+
@@ -2033,12 +2032,12 @@ function rH(T){
           '<div class=tc-item>Entry <b>'+entryP+'</b></div>'+
           '<div class=tc-item>Exit <b>'+exitP+'</b></div>'+
           '<div class=tc-item>Duration <b>'+dur(t.ts,t.exit_ts)+'</b></div>'+
-          '<div class=tc-item>SL <b>'+slP+'</b></div>'+
-          '<div class=tc-item>TGT <b>'+tgtP+'</b></div>'+
+          '<div class=tc-item>'+(t.nifty?'Index SL':'SL')+' <b>'+slP+'</b></div>'+
+          '<div class=tc-item>'+(t.nifty?'Floor <b>'+t.floorLabel:'TGT <b>'+tgtP)+'</b></div>'+
           '<div class=tc-item>Qty <b>'+t.qty+'</b></div>'+
           '<div class=tc-item>Charges <b>'+ch+'</b></div>'+
           '<div class=tc-item>Net P&L <b class="'+pc(netPnl)+'">'+inr(netPnl)+'</b></div>'+
-          '<div class=tc-item>Broker <b style="font-size:9px;word-break:break-all">'+(t.broker_key||'-')+'</b></div>'+
+          (t.nifty?'<div class=tc-item>Expiry <b>'+t.expiry+'</b></div>':'<div class=tc-item>Broker <b style="font-size:9px;word-break:break-all">'+(t.broker_key||'-')+'</b></div>')+
         '</div>'+
         '<div class="tc-reason '+ex.c+'">'+ex.t+'</div>'+
       '</div>'+
@@ -2061,34 +2060,65 @@ function chooseCepe(version){
     load();
   }
 }
+function niftySnapshot(days,series,today){
+  const trades=[],curve=[];
+  let total=0;
+  for(const d of [...days].reverse()){
+    d[series].forEach((t,i)=>{
+      const open=t.status==='OPEN';
+      trades.push({...t,nifty:true,id:'nifty-'+series+'-'+d.day+'-'+i,
+        ts:d.day+'T'+t.entry,exit_ts:t.exit?d.day+'T'+t.exit:null,
+        price:t.buy,exit_price:open?null:t.mark,stop_price:t.stop,
+        status:t.status==='SL'?'SL_HIT':t.status,
+        floorLabel:t.floor?inr0(t.floor):series.startsWith('nifty_floor')?'Inactive':'Off',
+        checked:t.checked||d.asof,pnl:t.net,charges:t.gross-t.net});
+      if(!open){total+=t.net;curve.push(total)}
+    });
+  }
+  const closed=trades.filter(t=>t.status!=='OPEN'),open=trades.filter(t=>t.status==='OPEN');
+  const daily=trades.filter(t=>t.ts.startsWith(today));
+  const wins=closed.filter(t=>t.pnl>0).length,values=closed.map(t=>t.pnl);
+  const sum=(rows,key)=>rows.reduce((v,t)=>v+t[key],0);
+  return {series,today,trades:trades.reverse(),stats:{
+    today_count:daily.length,today_pnl:sum(daily,'pnl'),today_charges:sum(daily,'charges'),
+    total_pnl:total,closed:closed.length,open:open.length,wins,
+    win_rate:closed.length?100*wins/closed.length:0,
+    utilized:open.reduce((v,t)=>v+t.price*t.qty,0),
+    best_trade:values.length?Math.max(...values):null,worst_trade:values.length?Math.min(...values):null,
+    avg_pnl:closed.length?total/closed.length:null,total_charges:sum(closed,'charges'),pnl_curve:curve
+  }};
+}
 function chooseNifty(mode){
   niftyMode=mode;
   const original=mode==='nifty_all';
+  $('niftyPanel').hidden=VIEW!=='trades'||CH!=='nifty';
   $('niftyFilterLabel').hidden=!original;
   const series=original&&$('niftyFilter').checked?'nifty035':mode;
-  $('niftyRule').textContent=original?'No profit floor': 'No range filter · Option P&L after estimated charges · Starts at '+(mode==='nifty_floor_1k'?'₹1,000':'₹2,000')+' · ₹1,000 steps · Floor exit ends the day';
+  const names={nifty_all:'Original',nifty035:'Original · 0.35%',nifty_floor_1k:'₹1,000 Floor',nifty_floor_2k:'₹2,000 Floor'};
+  $('channelName').textContent='NIFTY 1m · '+names[series];
+  $('niftyRule').textContent='Paper · Estimated net P&L · Today includes open trades · Totals use closed trades'+
+    (original?'':' · No range filter · ₹1,000 steps · Floor exit ends the day');
   for(const key of ['nifty_all','nifty_floor_1k','nifty_floor_2k']){
     $(key).classList.toggle('active',mode===key);
     $(key).setAttribute('aria-pressed',String(mode===key));
   }
-  if(!niftyData){$('niftyRows').textContent='Loading…';return}
-  const money=n=>'₹'+n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
-  const days=niftyData.days.filter(d=>Array.isArray(d[series]));
-  let html=niftyData.stale?'<article role="alert">Delayed data · Check the NIFTY worker and Upstox login.</article>':
-    days[0]?.day===niftyData.today?'':'<article>No paper data for this version today.</article>';
-  for(const d of days){
-    const trades=d[series], net=trades.reduce((sum,t)=>sum+t.net,0);
-    html+='<article><b>'+d.day+' · '+d.asof+' IST</b> · '+trades.length+' trades · Est. net <b class="'+pc(net)+'">'+money(net)+'</b>'+
-      '<p>09:15 high '+d.high+' · Low '+d.low+' · Range '+d.pct.toFixed(4)+'%</p>';
-    if(!trades.length)html+=series==='nifty035'&&d.filtered?'Skipped · range ≥ 0.35%':'No entry';
-    for(const t of trades){
-      html+='<div class=leg><b>'+t.symbol+' · '+t.expiry+' · ×'+t.qty+'</b><span>'+t.entry+' '+money(t.buy)+' → '+(t.exit||t.checked||d.asof)+' '+money(t.mark)+' · '+t.status+'</span>'+
-        (original?'':'<span>Floor '+(t.floor?money(t.floor):'inactive')+'</span><span class="'+pc(t.net)+'">Net '+money(t.net)+'</span>')+
-        '<span>Index SL '+t.stop+'</span><span class="'+pc(t.gross)+'">Gross '+money(t.gross)+'</span></div>';
-    }
-    html+='</article>';
-  }
-  $('niftyRows').innerHTML=html;
+  const old=snapshots.get('nifty');
+  if(old?.series!==series){CF='all';shown=20}
+  const days=(niftyData?.days||[]).filter(d=>Array.isArray(d[series]));
+  const today=niftyData?.today,latest=days[0];
+  const range=d=>d.day+' · '+d.asof+' IST · High '+d.high+' · Low '+d.low+' · '+d.pct.toFixed(4)+'%'+
+    (series==='nifty035'&&d.filtered?' · Skipped by filter':!d[series].length?' · No entry':
+      ' · '+d[series].length+' trades · Net '+inr(d[series].reduce((sum,t)=>sum+t.net,0)));
+  $('niftySummary').textContent=latest?'Opening range · '+range(latest):'Opening range unavailable';
+  $('niftyRows').replaceChildren(...days.slice(1).map(d=>{
+    const line=document.createElement('div');line.textContent=range(d);return line;
+  }));
+  $('niftyNotice').textContent=!niftyData?'Loading…':niftyData.stale?'Delayed data · Check the NIFTY worker and Upstox login.':
+    latest?.day!==today?'No paper data for this version today.':'';
+  const data=niftySnapshot(days,series,today);
+  if(old?.series===series&&AT===old.trades&&JSON.stringify(old.trades)===JSON.stringify(data.trades)&&old.today===today)return;
+  snapshots.set('nifty',data);
+  paint(data);
 }
 function switchCh(ch){
   if(ch===CH)return;
@@ -2106,7 +2136,7 @@ function switchCh(ch){
   $('tab-'+ch).classList.add('active');
 
   const isStrat=ch==='strat',isStocks=ch==='stocks';
-  const isSpecial=isStrat||isStocks||ch==='nifty';
+  const isSpecial=isStrat||isStocks;
   document.querySelector('.wrap:not(#stratView):not(#stocksView):not(#forexView)').style.display=isSpecial?'none':'';
   document.querySelector('.hero').style.display=isSpecial?'none':'';
   document.querySelector('.chips').style.display=isSpecial?'none':'';
@@ -2670,8 +2700,12 @@ async function focusStock(s){
 
 function paint(data){
   const s=data.stats;
+  const expanded=new Set([...document.querySelectorAll('#hw .expanded')].map(el=>el.dataset.trade));
   AT=data.trades;
   rHero(s);rRing(s);rChips(s);rC(s.pnl_curve);rH(AT);rO(AT);
+  for(const el of $('hw').querySelectorAll('[data-trade]')){
+    if(expanded.has(el.dataset.trade))el.classList.add('expanded');
+  }
 }
 new ResizeObserver(()=>{
   if(VIEW==='trades')rC(snapshots.get(CH)?.stats.pnl_curve);
@@ -2692,7 +2726,7 @@ async function load(){
     if(_abortCtrl!==ctrl||ch!==CH)return;
     if(ch==='nifty'){
       niftyData=data;lastLoad=Date.now();chooseNifty(niftyMode);
-      statusText('Paper · updated',true);return;
+      statusText(data.stale?'Paper · delayed':'Paper · updated',!data.stale);return;
     }
     const old=snapshots.get(ch);
     snapshots.set(ch,data);
@@ -2701,9 +2735,7 @@ async function load(){
     if(!old||signature(old.stats)!==signature(data.stats)||
        old.stats.total_charges!==data.stats.total_charges||
        JSON.stringify(old.trades)!==JSON.stringify(data.trades)){
-      const expanded=[...document.querySelectorAll('#hw .expanded')].map(el=>el.dataset.trade);
       paint(data);
-      for(const id of expanded)$('hw').querySelector('[data-trade="'+id+'"]')?.classList.add('expanded');
     }
     if(data.stats.open&&(!lastPriceTick||Date.now()-lastPriceTick>4000||AT.some(t=>t.status==='OPEN'&&LTP[t.id]==null))){
       fetch('/api/ltp?channel='+ch,{signal:AbortSignal.timeout(8000)})
@@ -2739,6 +2771,7 @@ function resume(){
   },REFRESH_MS);
 }
 document.addEventListener('visibilitychange',resume);
+if(CH==='nifty')chooseNifty(niftyMode);
 resume();
 
 // ── Forex Paper Trading ──────────────────────────────────────────────
