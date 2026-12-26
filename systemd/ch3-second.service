@@ -15,3 +15,6 @@ RestartSec=30
 ReadOnlyPaths=/home/pklprasanth522/Trading-Buddy
 InaccessiblePaths=-/home/pklprasanth522/Trading-Buddy/data -/home/pklprasanth522/Trading-Buddy/.env
 NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
