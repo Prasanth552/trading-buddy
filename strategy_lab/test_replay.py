@@ -33,7 +33,7 @@ class ReplayTests(unittest.TestCase):
                             lots=1, max_trades_per_day=4, expiry_rule="nearest_weekly_expiry")
         with patch("strategy_lab.market.spot", return_value={date(2026, 1, 5): bars}), \
              patch("strategy_lab.market.expiries", return_value=[date(2026, 1, 8)]), \
-             patch("strategy_lab.market.premium", return_value=option):
+             patch("strategy_lab.market.premium", return_value={date(2026, 1, 5): option}):
             result = run_backtest(spec, "2026-01-05", "2026-01-05")
         self.assertEqual(result.summary["trades"], 1)
         self.assertEqual(result.trades[0]["entry_minute"], 152)

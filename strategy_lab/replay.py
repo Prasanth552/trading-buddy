@@ -162,7 +162,10 @@ def run_backtest(spec: StrategySpec, start_date: str, end_date: str) -> ReplayRe
         strike = _strike(reference[-1][3])
         try:
             expiry = next(expiry for expiry in expiries if expiry >= day)
-            strike, option_bars = _options_with_fallback(market, expiry, strike, day)
+            strike, option_history = _options_with_fallback(market, expiry, strike, day)
+            option_bars = {side: option_history[side].get(day, {}) for side in ("CE", "PE")}
+            if not all(option_bars.values()):
+                raise RuntimeError("option session candles missing")
         except Exception as exc:  # cache miss is a visible skip, never a fabricated fill
             skipped.append({"day": str(day), "reason": f"option data unavailable: {str(exc)[:140]}"})
             continue
