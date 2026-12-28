@@ -1,0 +1,19 @@
+[Unit]
+Description=Trading Buddy Strategy Lab (plain-English interpreter)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pklprasanth522
+WorkingDirectory=/home/pklprasanth522/Trading-Buddy
+Environment=PYTHONPATH=.
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/pklprasanth522/Trading-Buddy/.venv/bin/python3 -m strategy_lab.web_app
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
