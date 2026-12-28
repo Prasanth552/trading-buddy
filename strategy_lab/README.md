@@ -102,9 +102,16 @@ Run it from the repository root:
 
     PYTHONPATH=. python3 -m strategy_lab.web_app
 
-Open port 8010. `GET /health` is the service check and `POST /api/interpret`
-accepts `{ "text": "..." }`. The response contains the normalized strategy,
-ambiguities, warnings, and `ready_for_confirmation`. This service has no broker
+Open port 8010. `GET /health` is the service check. The page now provides the
+complete local workflow: interpret the text, review the normalized rules,
+select a date range, and click **Confirm & run backtest**. `POST /api/interpret`
+returns the normalized strategy, ambiguities, warnings, and
+`ready_for_confirmation`; `POST /api/backtest` refuses unresolved rules and
+returns summary metrics, every fill, and visibly listed skipped days.
+
+The first replay adapter supports NIFTY breakout/retest strategies using the
+cached one-minute index and option candles. It never fabricates a missing
+contract: a cache miss is reported as a skipped day. This service has no broker
 write path, no SQLite access, and no order API.
 
 For the VM, install only this isolated service after pulling the commit:

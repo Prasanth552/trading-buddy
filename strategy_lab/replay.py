@@ -1,0 +1,186 @@
+"""Deterministic replay for the plain-English NIFTY opening-range strategy.
+
+This module is deliberately independent of the live trader.  It consumes the
+existing historical cache through ``strategy_lab.market`` and returns plain
+JSON-compatible results.  It enters only after a confirmed breakout/retest,
+uses the requested prior qualifying index level as the stop, and exits at the
+configured EOD time.  Missing historical contracts are reported as skipped
+days rather than silently substituted.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from strategy_lab.spec import StrategySpec
+
+
+@dataclass
+class ReplayResult:
+    start_date: str
+    end_date: str
+    summary: dict[str, Any]
+    trades: list[dict[str, Any]]
+    skipped_days: list[dict[str, str]]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _minute(hhmm: str) -> int:
+    hh, mm = map(int, hhmm.split(":"))
+    return hh * 60 + mm - (9 * 60 + 15)
+
+
+def _fees(day: date, buy: float, sell: float, quantity: int) -> float:
+    # Same conservative fee model used by the existing offline lab.
+    turnover = (buy + sell) * quantity
+    exchange = .0003553 if day >= date(2026, 3, 1) else .0003503
+    stt = .0015 if day >= date(2026, 4, 1) else .001
+    if day < date(2023, 4, 1):
+        exchange, stt = .00053, .0005
+    elif day < date(2024, 10, 1):
+        exchange, stt = .000495, .000625
+    return (40 + turnover * (exchange + .000001)) * 1.18 + sell * quantity * stt + buy * quantity * .00003
+
+
+def _prior_stop(bars: dict[int, tuple], start: int, reference_low: float, reference_high: float, side: str) -> float | None:
+    for index in range(start - 1, -1, -1):
+        low, high = bars[index][2], bars[index][1]
+        if side == "CE" and low < reference_low:
+            return float(low)
+        if side == "PE" and high > reference_high:
+            return float(high)
+    return None
+
+
+def _strike(close: float) -> int:
+    return int((close + 25) // 50) * 50
+
+
+def _close_trade(day: date, side: str, strike: int, quantity: int, entry_minute: int,
+                 exit_minute: int, entry_price: float, exit_price: float,
+                 reason: str, stop: float | None) -> dict[str, Any]:
+    buy, sell = round(entry_price, 2), round(max(0.0, exit_price), 2)
+    fees = _fees(day, buy, sell, quantity)
+    pnl = (sell - buy) * quantity - fees
+    return {
+        "day": str(day), "side": side, "strike": strike, "quantity": quantity,
+        "entry_minute": entry_minute, "exit_minute": exit_minute,
+        "entry_time": (datetime.combine(day, datetime.min.time()) + timedelta(minutes=9 * 60 + 15 + entry_minute)).strftime("%Y-%m-%d %H:%M"),
+        "exit_time": (datetime.combine(day, datetime.min.time()) + timedelta(minutes=9 * 60 + 15 + exit_minute)).strftime("%Y-%m-%d %H:%M"),
+        "entry_price": buy, "exit_price": sell, "fees": round(fees, 2),
+        "pnl": round(pnl, 2), "exit_reason": reason, "index_stop": stop,
+    }
+
+
+def _summary(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    values = [float(t["pnl"]) for t in trades]
+    equity, peak, max_dd = 0.0, 0.0, 0.0
+    for value in values:
+        equity += value
+        peak = max(peak, equity)
+        max_dd = max(max_dd, peak - equity)
+    return {
+        "trades": len(values),
+        "net_profit": round(sum(values), 2),
+        "winning_trades": sum(value > 0 for value in values),
+        "losing_trades": sum(value <= 0 for value in values),
+        "win_rate": round(100 * sum(value > 0 for value in values) / len(values), 2) if values else 0.0,
+        "max_drawdown": round(max_dd, 2),
+    }
+
+
+def run_backtest(spec: StrategySpec, start_date: str, end_date: str) -> ReplayResult:
+    """Run the confirmed supported strategy against cached historical data."""
+    if spec.underlying != "NIFTY":
+        raise ValueError("The first replay adapter supports NIFTY only.")
+    if not spec.reference_start or not spec.reference_end or not spec.eod_time:
+        raise ValueError("Reference candle and EOD time are required.")
+    if spec.lots is None:
+        raise ValueError("Lot count is required.")
+    begin, finish = date.fromisoformat(start_date), date.fromisoformat(end_date)
+    if begin > finish:
+        raise ValueError("Start date must not be after end date.")
+    if spec.max_trades_per_day is None:
+        max_per_day = 999
+    else:
+        max_per_day = spec.max_trades_per_day
+    from strategy_lab import market
+
+    spot = market.spot(True)
+    expiries = market.expiries(True)
+    ref_start, ref_end, eod = _minute(spec.reference_start), _minute(spec.reference_end), _minute(spec.eod_time)
+    if ref_start < 0 or ref_end <= ref_start or eod <= ref_end:
+        raise ValueError("Reference and EOD times are outside the regular session or reversed.")
+    quantity_lot = 75 if begin <= date(2025, 12, 30) else 65
+    quantity = quantity_lot * spec.lots
+    trades: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+
+    for day, bars in spot.items():
+        if day < begin or day > finish:
+            continue
+        if any(index not in bars for index in range(375)):
+            skipped.append({"day": str(day), "reason": "incomplete spot session"})
+            continue
+        reference = [bars[index] for index in range(ref_start, ref_end)]
+        reference_high = max(row[1] for row in reference)
+        reference_low = min(row[2] for row in reference)
+        strike = _strike(reference[-1][3])
+        try:
+            expiry = next(expiry for expiry in expiries if expiry >= day)
+            option_bars = {side: market.premium(expiry, strike, side, True) for side in ("CE", "PE")}
+        except Exception as exc:  # cache miss is a visible skip, never a fabricated fill
+            skipped.append({"day": str(day), "reason": f"option data unavailable: {str(exc)[:140]}"})
+            continue
+
+        day_trades = 0
+        armed = {"CE": False, "PE": False}
+        entered_until = -1
+        for index in range(ref_end, min(eod, 374)):
+            if day_trades >= max_per_day or index <= entered_until:
+                continue
+            close = bars[index][3]
+            was_armed_ce, was_armed_pe = armed["CE"], armed["PE"]
+            if close > reference_high:
+                armed["CE"] = True
+            if close < reference_low:
+                armed["PE"] = True
+            side = None
+            # A breakout bar cannot also be its own retest; require a later bar.
+            if was_armed_ce and bars[index][2] <= reference_high <= bars[index][3]:
+                side = "CE"
+            elif was_armed_pe and bars[index][1] >= reference_low >= bars[index][3]:
+                side = "PE"
+            if side is None:
+                continue
+            entry_minute = index + 1
+            if entry_minute >= eod or entry_minute not in option_bars[side]:
+                continue
+            stop = _prior_stop(bars, ref_start, reference_low, reference_high, side)
+            if stop is None:
+                skipped.append({"day": str(day), "reason": f"no qualifying prior {side} stop"})
+                break
+            option = option_bars[side]
+            entry_price = float(option[entry_minute][0])
+            exit_minute, reason = eod, "eod"
+            for later in range(entry_minute + 1, eod + 1):
+                if later not in option:
+                    continue
+                underlying_close = bars[later][3]
+                hit = (side == "CE" and underlying_close <= stop) or (side == "PE" and underlying_close >= stop)
+                if hit:
+                    exit_minute, reason = later, "stop"
+                    break
+            if exit_minute not in option:
+                skipped.append({"day": str(day), "reason": f"missing {side} exit candle"})
+                break
+            trades.append(_close_trade(day, side, strike, quantity, entry_minute, exit_minute,
+                                       entry_price, float(option[exit_minute][0]), reason, stop))
+            day_trades += 1
+            entered_until = exit_minute
+            armed[side] = False
+
+    return ReplayResult(str(begin), str(finish), _summary(trades), trades, skipped)
