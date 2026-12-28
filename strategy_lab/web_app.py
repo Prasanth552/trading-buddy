@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import csv
+import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -18,28 +20,34 @@ body{font-family:system-ui;margin:0;background:#f5f7fb;color:#172033}main{max-wi
 textarea{width:100%;min-height:180px;border:1px solid #cbd5e1;border-radius:10px;padding:12px;font:inherit;box-sizing:border-box}
 button{background:#135bec;color:white;border:0;border-radius:9px;padding:11px 18px;font-weight:700;cursor:pointer;margin:10px 8px 0 0}.secondary{background:#334155}button:disabled{opacity:.45;cursor:not-allowed}
 input{padding:8px;border:1px solid #cbd5e1;border-radius:8px;margin:8px 12px 0 4px}pre{white-space:pre-wrap;background:#0f172a;color:#dbeafe;padding:14px;border-radius:10px;overflow:auto}.ok{color:#087f5b}.bad{color:#c92a2a}
+table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}th,td{border-bottom:1px solid #e2e8f0;padding:8px;text-align:right}th{background:#f1f5f9;position:sticky;top:0;text-align:right}td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}.table-wrap{overflow:auto;max-height:620px}
 </style></head><body><main><h1>Trading Buddy Strategy Lab</h1>
 <p>Describe a strategy, review the normalized rules, then confirm and run the historical replay.</p>
 <section class="card"><textarea id="text">Take the NIFTY candle from 11:40 to 11:45. If price breaks above the high and later retests it, buy the nearest ATM CE. If it breaks below the low and later retests it, buy the nearest ATM PE. Use the most recent prior low/high as the stop. Reverse immediately after stop-loss. Close at EOD 15:15. No floor. Use 2 lots and maximum 4 trades per day with weekly expiry.</textarea><br>
 <label>Start date <input id="start" type="date" value="2026-01-01"></label><label>End date <input id="end" type="date" value="2026-12-18"></label><br>
 <button onclick="interpret()">Interpret strategy</button><button id="run" class="secondary" onclick="runBacktest()" disabled>Confirm &amp; run backtest</button></section>
 <section class="card"><h2>Interpretation</h2><div id="status">Not run yet.</div><pre id="output"></pre></section>
-<section class="card"><h2>Backtest results</h2><div id="results">Interpret and confirm a strategy to run it.</div><pre id="trades"></pre></section>
+<section class="card"><h2>Backtest results</h2><div id="results">Interpret and confirm a strategy to run it.</div><button id="csv" class="secondary" onclick="downloadCsv()" disabled>Download trades CSV</button><div class="table-wrap"><table><thead><tr><th>Day</th><th>Side</th><th>Strike</th><th>Qty</th><th>Entry time</th><th>Entry</th><th>Exit time</th><th>Exit</th><th>Reason</th><th>Fees</th><th>P&amp;L</th><th>Index SL</th></tr></thead><tbody id="tradeRows"></tbody></table></div></section>
 <script>
-let parsed=null;
+let parsed=null,lastRequest=null;
 async function interpret(){const out=document.getElementById('output'),status=document.getElementById('status'),run=document.getElementById('run');status.textContent='Parsing...';run.disabled=true;try{const r=await fetch('/api/interpret',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:document.getElementById('text').value})});parsed=await r.json();status.innerHTML=parsed.ready_for_confirmation?'<b class="ok">Ready for confirmation</b>':'<b class="bad">Clarification required before backtest</b>';run.disabled=!parsed.ready_for_confirmation;out.textContent=JSON.stringify(parsed,null,2)}catch(e){status.innerHTML='<b class="bad">'+e+'</b>'}}
-async function runBacktest(){if(!parsed||!parsed.ready_for_confirmation)return;const results=document.getElementById('results'),trades=document.getElementById('trades');results.textContent='Running cached historical replay...';trades.textContent='';try{const r=await fetch('/api/backtest',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:document.getElementById('text').value,start_date:document.getElementById('start').value,end_date:document.getElementById('end').value})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Backtest failed');const s=d.summary;results.innerHTML='<b>'+s.trades+' trades</b> · Net ₹'+s.net_profit+' · WR '+s.win_rate+'% · Max DD ₹'+s.max_drawdown+'<br><small>Skipped days: '+d.skipped_days.length+'</small>';trades.textContent=JSON.stringify(d.trades,null,2)}catch(e){results.innerHTML='<b class="bad">'+e+'</b>'}}
+function esc(v){return String(v??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]))}
+function renderTrades(rows){document.getElementById('tradeRows').innerHTML=rows.map(t=>'<tr><td>'+esc(t.day)+'</td><td>'+esc(t.side)+'</td><td>'+esc(t.strike)+'</td><td>'+esc(t.quantity)+'</td><td>'+esc(t.entry_time)+'</td><td>'+esc(t.entry_price)+'</td><td>'+esc(t.exit_time)+'</td><td>'+esc(t.exit_price)+'</td><td>'+esc(t.exit_reason)+'</td><td>'+esc(t.fees)+'</td><td>'+esc(t.pnl)+'</td><td>'+esc(t.index_stop)+'</td></tr>').join('')}
+async function runBacktest(){if(!parsed||!parsed.ready_for_confirmation)return;const results=document.getElementById('results');results.textContent='Running cached historical replay...';document.getElementById('tradeRows').innerHTML='';document.getElementById('csv').disabled=true;lastRequest={text:document.getElementById('text').value,start_date:document.getElementById('start').value,end_date:document.getElementById('end').value};try{const r=await fetch('/api/backtest',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(lastRequest)});const d=await r.json();if(!r.ok)throw new Error(d.error||'Backtest failed');const s=d.summary;results.innerHTML='<b>'+s.trades+' trades</b> · Net ₹'+s.net_profit+' · WR '+s.win_rate+'% · Max DD ₹'+s.max_drawdown+'<br><small>Skipped days: '+d.skipped_days.length+'</small>';renderTrades(d.trades);document.getElementById('csv').disabled=!d.trades.length}catch(e){results.innerHTML='<b class="bad">'+e+'</b>'}}
+async function downloadCsv(){if(!lastRequest)return;const r=await fetch('/api/backtest.csv',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(lastRequest)});if(!r.ok){alert('CSV export failed');return}const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='strategy_lab_trades_'+lastRequest.start_date+'_'+lastRequest.end_date+'.csv';a.click();URL.revokeObjectURL(url)}
 </script></main></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "TradingBuddyStrategyLab/1.1"
 
-    def _send(self, status: int, body: bytes, content_type: str) -> None:
+    def _send(self, status: int, body: bytes, content_type: str, extra: dict[str, str] | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -52,7 +60,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b'{"error":"not found"}', "application/json")
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path not in ("/api/interpret", "/api/backtest"):
+        if self.path not in ("/api/interpret", "/api/backtest", "/api/backtest.csv"):
             self._send(404, b'{"error":"not found"}', "application/json")
             return
         try:
@@ -70,6 +78,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not parsed.ready_for_confirmation:
                     raise ValueError("Resolve all ambiguities before running the backtest.")
                 result = run_backtest(parsed.spec, str(payload.get("start_date", "")), str(payload.get("end_date", ""))).to_dict()
+                if self.path == "/api/backtest.csv":
+                    columns = ["day", "side", "strike", "quantity", "entry_time", "entry_price", "exit_time", "exit_price", "exit_reason", "fees", "pnl", "index_stop"]
+                    stream = io.StringIO()
+                    writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
+                    writer.writeheader()
+                    writer.writerows(result["trades"])
+                    filename = "strategy_lab_trades_" + str(payload.get("start_date", "range")) + "_" + str(payload.get("end_date", "range")) + ".csv"
+                    self._send(200, stream.getvalue().encode(), "text/csv; charset=utf-8", {"Content-Disposition": "attachment; filename=" + filename})
+                    return
             self._send(200, json.dumps(result).encode(), "application/json")
         except (ValueError, json.JSONDecodeError, KeyError, RuntimeError) as exc:
             self._send(422, json.dumps({"error": str(exc), "type": exc.__class__.__name__}).encode(), "application/json")
