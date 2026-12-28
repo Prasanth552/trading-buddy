@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
+import json
+import re
 from typing import Any
 
 from strategy_lab.spec import StrategySpec
@@ -92,6 +94,35 @@ def _summary(trades: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _options_with_fallback(market: Any, expiry: date, desired_strike: int, day: date) -> tuple[int, dict[str, dict[int, tuple]]]:
+    """Load exact ATM options, or the nearest cached strike within 50 points.
+
+    Historical cache generation did not always retain every legal strike. A
+    bounded fallback keeps the replay reproducible while recording the actual
+    strike used in each trade. It never jumps to a distant contract.
+    """
+    try:
+        return desired_strike, {side: market.premium(expiry, desired_strike, side, True) for side in ("CE", "PE")}
+    except Exception as exact_error:
+        path = market.CACHE / ("contracts_" + str(expiry) + ".json")
+        if not path.exists():
+            raise exact_error
+        contracts = json.loads(path.read_text())
+        strikes = sorted({int(match.group(1)[-5:]) for symbol in contracts
+                          if (match := re.search(r"(\d+)(?:CE|PE)$", symbol))},
+                         key=lambda value: (abs(value - desired_strike), value))
+        for candidate in strikes:
+            if abs(candidate - desired_strike) > 50:
+                break
+            try:
+                options = {side: market.premium(expiry, candidate, side, True) for side in ("CE", "PE")}
+                if all(day in bars for bars in options.values()):
+                    return candidate, options
+            except Exception:
+                continue
+        raise exact_error
+
+
 def run_backtest(spec: StrategySpec, start_date: str, end_date: str) -> ReplayResult:
     """Run the confirmed supported strategy against cached historical data."""
     if spec.underlying != "NIFTY":
@@ -131,7 +162,7 @@ def run_backtest(spec: StrategySpec, start_date: str, end_date: str) -> ReplayRe
         strike = _strike(reference[-1][3])
         try:
             expiry = next(expiry for expiry in expiries if expiry >= day)
-            option_bars = {side: market.premium(expiry, strike, side, True) for side in ("CE", "PE")}
+            strike, option_bars = _options_with_fallback(market, expiry, strike, day)
         except Exception as exc:  # cache miss is a visible skip, never a fabricated fill
             skipped.append({"day": str(day), "reason": f"option data unavailable: {str(exc)[:140]}"})
             continue
