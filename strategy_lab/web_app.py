@@ -71,8 +71,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Resolve all ambiguities before running the backtest.")
                 result = run_backtest(parsed.spec, str(payload.get("start_date", "")), str(payload.get("end_date", ""))).to_dict()
             self._send(200, json.dumps(result).encode(), "application/json")
-        except (ValueError, json.JSONDecodeError, KeyError) as exc:
-            self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
+        except (ValueError, json.JSONDecodeError, KeyError, RuntimeError) as exc:
+            self._send(422, json.dumps({"error": str(exc), "type": exc.__class__.__name__}).encode(), "application/json")
+        except Exception as exc:  # keep the HTTP worker alive on an unexpected data/provider error
+            self._send(500, json.dumps({"error": "Backtest failed safely: " + str(exc)[:240], "type": exc.__class__.__name__}).encode(), "application/json")
 
     def log_message(self, _format: str, *_args: Any) -> None:
         return
