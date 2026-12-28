@@ -11,6 +11,7 @@ so it can run on the e2-small VM without a web-framework dependency.
 from __future__ import annotations
 
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -70,7 +71,9 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
-def serve(host: str = "0.0.0.0", port: int = 8002) -> None:
+def serve(host: str = "0.0.0.0", port: int | None = None) -> None:
+    if port is None:
+        port = int(os.environ.get("STRATEGY_LAB_PORT", "8010"))
     ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 

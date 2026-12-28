@@ -102,7 +102,7 @@ Run it from the repository root:
 
     PYTHONPATH=. python3 -m strategy_lab.web_app
 
-Open port 8002. `GET /health` is the service check and `POST /api/interpret`
+Open port 8010. `GET /health` is the service check and `POST /api/interpret`
 accepts `{ "text": "..." }`. The response contains the normalized strategy,
 ambiguities, warnings, and `ready_for_confirmation`. This service has no broker
 write path, no SQLite access, and no order API.
@@ -114,5 +114,5 @@ For the VM, install only this isolated service after pulling the commit:
     sudo systemctl enable --now strategy-lab.service
 
 Do not include it in the live trading service restart workflow. Check it with
-`curl http://127.0.0.1:8002/health` and stop it with
+`curl http://127.0.0.1:8010/health` and stop it with
 `sudo systemctl disable --now strategy-lab.service` if required.

@@ -9,6 +9,7 @@ User=pklprasanth522
 WorkingDirectory=/home/pklprasanth522/Trading-Buddy
 Environment=PYTHONPATH=.
 Environment=PYTHONUNBUFFERED=1
+Environment=STRATEGY_LAB_PORT=8010
 ExecStart=/home/pklprasanth522/Trading-Buddy/.venv/bin/python3 -m strategy_lab.web_app
 Restart=always
 RestartSec=5
