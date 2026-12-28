@@ -10,9 +10,7 @@ EnvironmentFile=/home/pklprasanth522/.config/trading-buddy-ch3-second/telegram.e
 Environment=PYTHONPATH=.
 UMask=0077
 ExecStart=/home/pklprasanth522/Trading-Buddy/.venv/bin/python3 -m src.notify.ch3_second
-# The listener exits cleanly at midnight after its session date rolls over.
-# Always restart so the next trading day starts without manual intervention.
-Restart=always
+Restart=on-failure
 RestartSec=30
 ReadOnlyPaths=/home/pklprasanth522/Trading-Buddy
 InaccessiblePaths=-/home/pklprasanth522/Trading-Buddy/data -/home/pklprasanth522/Trading-Buddy/.env
