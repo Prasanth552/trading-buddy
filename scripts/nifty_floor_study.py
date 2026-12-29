@@ -82,22 +82,25 @@ def run(day, bars, fast, expiry, level, order):
     assert len(bars) == 375
     base = int(datetime.combine(day, datetime.min.time(), m.IST).timestamp()) + 33300
     high, low = bars[0][1:3]
-    side = None
-    for i in range(1,374):
-        side, spot = signal(high, low, side, bars[i][1:4])
-        if spot is not None:
-            break
-    else:
-        return []
-    minute = base + 60*i
-    touch = next((t for t in range(minute, minute+60, 5)
-                  if t in fast and fast[t][2] <= spot <= fast[t][1]), None)
-    if touch is None:
-        raise RuntimeError("Index minute and five-second touch disagree")
-    entry = touch+5
-    source = "5s"
+    side = required = None
+    start = 1
     trades = []
-    while entry < base+22500:
+    while start < 375:
+        for i in range(start,375):
+            side, spot = signal(high, low, side, bars[i][1:4], required)
+            if spot is not None:
+                break
+        else:
+            break
+        minute = base + 60*i
+        touch = next((t for t in range(minute, minute+60, 5)
+                      if t in fast and fast[t][2] <= spot <= fast[t][1]), None)
+        if touch is None:
+            raise RuntimeError("Index minute and five-second touch disagree")
+        entry = touch+5
+        if entry >= base+22500:
+            break
+        source = "SL retest 5s" if trades else "5s"
         strike = round(spot/50)*50
         prices = premium(expiry, strike, side)
         buy = prices[entry-5][3]
@@ -121,8 +124,8 @@ def run(day, bars, fast, expiry, level, order):
                            net=net(buy,sell), reason=reason))
         if reason != "SL" or sum(t["net"] for t in trades) <= -LIMIT:
             break
-        side = "PE" if side == "CE" else "CE"
-        spot, entry, source = close, end, "reversal"
+        required = side = "PE" if side == "CE" else "CE"
+        start = (end-base)//60
     return trades
 
 
@@ -142,7 +145,7 @@ if __name__ == "__main__":
             errors.append(d)
     if errors:
         raise SystemExit("Incomplete sessions: "+str(len(errors)))
-    (ROOT/"nov20-dec24.json").write_text(json.dumps(output))
+    (ROOT/"nov20-dec24-retest.json").write_text(json.dumps(output))
     for order,variants in output.items():
         for level,days in variants.items():
             pnl = [round(t["net"]*100) for trades in days.values() for t in trades]

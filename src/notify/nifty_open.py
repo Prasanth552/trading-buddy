@@ -50,11 +50,13 @@ def new_leg(strike, side, expiry, qty, stamp, buy, level, high, low):
                 stop=low if side == "CE" else high, spot=level)
 
 
-def replay(bars, option, limit, threshold=None, samples=None, touch=None, pending=None, channel=None):
+def replay(bars, option, limit, threshold=None, samples=None, touch=None, pending=None,
+           channel=None, retests=None):
     """bars maps minute start to (high, low, close). Rebuild after restart."""
     first = min(bars)
     high, low, _ = bars[first]
     side = None
+    required = None
     position = None
     trades = []
     realized = 0
@@ -65,8 +67,8 @@ def replay(bars, option, limit, threshold=None, samples=None, touch=None, pendin
         eod = end == "15:30"
         if not position:
             previous = side
-            side, level = signal(high, low, side, bars[t])
-            if touch and touch["entry"][:5] == t.strftime("%H:%M"):
+            side, level = signal(high, low, side, bars[t], required)
+            if previous and touch and touch["entry"][:5] == t.strftime("%H:%M"):
                 side = previous
                 position = sized_leg(touch, channel)
                 trades.append(position)
@@ -95,20 +97,25 @@ def replay(bars, option, limit, threshold=None, samples=None, touch=None, pendin
             position.update(exit=end, status="EOD" if eod else "SL")
             realized += position["net"]
             if eod or realized <= -limit:
-                break
-            side = "PE" if side == "CE" else "CE"
+                return trades
+            # The stop close confirms the other breakout. Never fill on that close.
+            required = side = "PE" if side == "CE" else "CE"
+            position = None
+            touch = (retests or {}).get(end)
+            continue
         if eod:
             break
         strike = round(spot / 50) * 50
         expiry, qty, premiums = option(strike, side)
         buy = premiums[t][2]
         position = sized_leg(new_leg(strike, side, expiry, qty, end, buy, spot, high, low), channel)
-        position["source"] = "SL reversal" if trades else "Minute close fallback"
+        position["source"] = "SL retest · minute close" if trades else "Minute close fallback"
         trades.append(position)
-    if not trades and touch:
+    if not position and side and touch and touch["entry"][:5] == (last + timedelta(minutes=1)).strftime("%H:%M"):
         trades.append(sized_leg(touch, channel))
-    elif not trades and side and pending is not None:
+    elif not position and side and pending is not None and last.strftime("%H:%M") < "15:29":
         pending["side"] = side
+        pending.setdefault("channels", []).append(channel)
     return trades
 
 
@@ -143,7 +150,7 @@ def data_token():
     return token
 
 
-def snapshot(now, samples=None, touch=None):
+def snapshot(now, samples=None, touch=None, retests=None):
     token = data_token()
     start = now.replace(hour=9, minute=15, second=0, microsecond=0)
     cutoff = min(now.replace(second=0, microsecond=0), start + timedelta(minutes=375))
@@ -174,16 +181,18 @@ def snapshot(now, samples=None, touch=None):
     result["filtered"] = round((high-low)*100) * 10000 >= round(high*100) * 35
     pending = {}
     result["touch"] = touch
+    result["retests"] = retests or {}
     for channel in CHANNELS:
         if channel == "nifty035" and result["filtered"]:
             result[channel] = []
         else:
             result[channel] = replay(bars, option, MAX_DAILY_LOSS_PER_STRATEGY[channel],
-                                     touch=touch, pending=pending)
+                                     touch=touch, pending=pending, channel=channel, retests=retests)
     for channel, threshold in FLOORS.items():
         result[channel] = replay(bars, option, MAX_DAILY_LOSS_PER_STRATEGY[channel],
-                                 threshold, samples, touch, channel=channel)
+                                 threshold, samples, touch, pending, channel, retests)
     result["pending"] = pending.get("side")
+    result["eligible"] = pending.get("channels", [])
     return result
 
 
@@ -225,11 +234,17 @@ def observe(result, now):
         if (side == "CE" and index > level) or (side == "PE" and index < level):
             return
         leg = new_leg(strike, side, expiry, qty, stamp, price, level, result["high"], result["low"])
-        leg["source"] = "Observed retest"
-        result.update(touch=leg, pending=None)
-        for channel in (*CHANNELS, *FLOORS):
-            if channel != "nifty035" or not result["filtered"]:
-                result[channel] = [sized_leg(leg, channel)]
+        eligible = result["eligible"]
+        prior = result[eligible[0]]
+        if prior:
+            leg["source"] = "Observed SL retest"
+            result["retests"][prior[-1]["exit"]] = leg
+        else:
+            leg["source"] = "Observed retest"
+            result["touch"] = leg
+        for channel in eligible:
+            result[channel].append(sized_leg(leg, channel))
+        result.update(pending=None, eligible=[])
         save(str(now.date()), result)
     else:
         for position, threshold in open_floors(result):
@@ -273,11 +288,13 @@ def main():
                 samples = read_samples(day)
                 with db.get_conn() as conn:
                     row = conn.execute("SELECT payload FROM nifty_paper WHERE day=?", (day,)).fetchone()
-                touch = json.loads(row[0]).get("touch") if row else None
-                result = snapshot(now, samples, touch)
+                saved = json.loads(row[0]) if row else {}
+                result = snapshot(now, samples, saved.get("touch"), saved.get("retests"))
                 # Restore observations already recorded this minute after restart.
                 for position, threshold in open_floors(result):
                     for stamp, price in samples.get((position["symbol"], result["asof"]), ()):
+                        if stamp <= position["entry"]:
+                            continue
                         if mark_position(position, price, stamp, threshold):
                             break
                 save(day, result)

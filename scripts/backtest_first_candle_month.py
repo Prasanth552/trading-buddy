@@ -27,16 +27,16 @@ def replay(day, raw):
     if not candles: return []
     first=candles[0]; hi,lo=first[2],first[3]
     if (hi-lo)/hi*100>=0.35: return []
-    side=entry=None; results=[]
+    side=entry=required=None; results=[]
     for c in candles[1:]:
         if entry is None:
-            side,entry=signal(hi,lo,side,c[2:5])
+            side,entry=signal(hi,lo,side,c[2:5],required)
             continue
         sl=(side=='CE' and c[4]<lo) or (side=='PE' and c[4]>hi)
         if sl:
             exitp=c[4]; points=round(exitp-entry,2); sign=1 if side=='CE' else -1
             results.append((day,side,entry,exitp,points,round(points*QTY*sign,2),'SL'))
-            side='PE' if side=='CE' else 'CE'; entry=c[4]
+            required=side='PE' if side=='CE' else 'CE'; entry=None
     if entry is not None:
         exitp=candles[-1][4]; points=round(exitp-entry,2); sign=1 if side=='CE' else -1
         results.append((day,side,entry,exitp,points,round(points*QTY*sign,2),'EOD'))

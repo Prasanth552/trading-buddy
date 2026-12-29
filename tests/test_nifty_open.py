@@ -11,6 +11,8 @@ class TestNiftyPaper(TestCase):
     def test_pending_quote_arms_only_unfiltered_variants_on_return(self):
         t = datetime(2026,12,24,9,17,12)
         state = dict(high=25300, low=25200, filtered=True, pending="CE", nifty035=[])
+        state["eligible"] = ["nifty_all", *FLOORS]
+        state.update({key: [] for key in state["eligible"]})
         with patch("src.notify.nifty_open.master", return_value=(t.date(),{(25300,"CE"):("key",65)})), \
              patch("src.notify.nifty_open.quotes", side_effect=[[25301,101],[25300,102]]), \
              patch("src.notify.nifty_open.mc.now_ist", return_value=t), \
@@ -92,6 +94,12 @@ class TestNiftyPaper(TestCase):
         original, one, two, eight = run()
         self.assertEqual([original, one, two, eight], run())
         self.assertEqual((eight[0]["qty"],eight[0]["floor"],eight[0]["status"]),(520,8000,"FLOOR"))
+        self.assertEqual([r["status"] for r in original], ["SL"])
+        self.assertEqual([r["status"] for r in two], ["SL"])
+        bars[t+timedelta(minutes=4)] = (25190,25100,25180)
+        self.assertEqual(len(run()[0]),1)
+        bars[t+timedelta(minutes=5)] = (25255,25180,25230)
+        original, one, two, eight = run()
         reversed_rows = replay(bars,option,25000,4000,channel=EIGHT_LOTS)
         self.assertEqual([r["qty"] for r in reversed_rows],[520,520])
         self.assertEqual([r["status"] for r in original], ["SL", "OPEN"])
@@ -101,11 +109,41 @@ class TestNiftyPaper(TestCase):
                          ("FLOOR", 1000, "09:18:10"))
         self.assertNotIn("floor", two[-1])
 
+    def test_observed_opposite_retest_survives_restart(self):
+        t = datetime(2026, 12, 29, 9, 15)
+        bars = {t + timedelta(minutes=i): row for i, row in enumerate([
+            (25401.30,25332.85,25350), (25350,25320,25330),
+            (25336,25320,25331), (25420,25320,25417.15), (25425,25408,25412)])}
+        def option(strike, side):
+            return t.date(), 65, {k: (0,0,100) for k in bars}
+        pending = {}
+        rows = replay(bars, option, 25000, pending=pending, channel="nifty_all")
+        self.assertEqual(pending, {"side":"CE", "channels":["nifty_all"]})
+        self.assertEqual([r["status"] for r in rows], ["SL"])
+        state = dict(high=25401.30, low=25332.85, pending=pending["side"],
+                     eligible=pending["channels"], retests={}, nifty_all=rows,
+                     nifty_floor_1k=[{"status":"FLOOR"}])
+        now = t + timedelta(minutes=5, seconds=12)
+        with patch("src.notify.nifty_open.master", return_value=(t.date(),{(25400,"CE"):("key",65)})), \
+             patch("src.notify.nifty_open.quotes", return_value=[25400.05,97]), \
+             patch("src.notify.nifty_open.mc.now_ist", return_value=now), \
+             patch("src.notify.nifty_open.save"):
+            observe(state, now)
+        self.assertEqual(len(state["nifty_floor_1k"]), 1)
+        self.assertEqual([r["status"] for r in rows], ["SL","OPEN"])
+        self.assertEqual(state["retests"]["09:19"]["entry"], "09:20:12")
+        for _ in range(2):
+            restored = replay(bars, option, 25000, retests=state["retests"])
+            self.assertEqual([r["buy"] for r in restored], [100,97])
+            bars[now.replace(second=0)] = (25407,25400.05,25400.60)
+
     def test_reversal_and_restart(self):
         t = datetime(2026, 11, 11, 9, 15)
         bars = {t + timedelta(minutes=i): row for i, row in enumerate([
             (25300, 25250, 25280), (25350, 25280, 25340),
             (25320, 25290, 25310), (25300, 25200, 25220)])}
+        bars[t+timedelta(minutes=4)] = (25245,25200,25230)
+        bars[t+timedelta(minutes=5)] = (25255,25200,25230)
         bars[t.replace(hour=15, minute=29)] = (25240, 25210, 25215)
 
         def option(strike, side):
@@ -114,8 +152,8 @@ class TestNiftyPaper(TestCase):
 
         rows = replay(bars, option, 25000)
         self.assertEqual(rows, replay(bars, option, 25000))
-        self.assertEqual([r["symbol"] for r in rows], ["NIFTY 25300 CE", "NIFTY 25200 PE"])
-        self.assertEqual(rows[0]["exit"], rows[1]["entry"])
+        self.assertEqual([r["symbol"] for r in rows], ["NIFTY 25300 CE", "NIFTY 25250 PE"])
+        self.assertEqual((rows[0]["exit"], rows[1]["entry"]), ("09:19","09:21"))
         self.assertEqual(rows[1]["exit"], "15:30")
         self.assertEqual(len(replay(bars, option, 50)), 1)
         bars.pop(max(bars))
