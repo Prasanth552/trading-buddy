@@ -534,7 +534,7 @@ def _close_trade_by_id(trade_id: int, exit_price: float, reason: str) -> None:
         db.init_db()
         with db.get_conn() as conn:
             row = conn.execute(
-                "SELECT id, price, qty, symbol, channel, broker_key, gtt_order_id FROM trades WHERE id = ? AND status = 'OPEN'",
+                "SELECT id, ts, price, qty, symbol, channel, broker_key, gtt_order_id FROM trades WHERE id = ? AND status = 'OPEN'",
                 (trade_id,),
             ).fetchone()
             if not row:
@@ -552,6 +552,19 @@ def _close_trade_by_id(trade_id: int, exit_price: float, reason: str) -> None:
                     sells = [o for o in orders if o.get("order_ref_id") == gtt_id
                              and o["instrument_token"] == key and o["transaction_type"] == "SELL"
                              and o["status"] == "complete" and o["filled_quantity"] == quantity]
+                    # A trailing close may be submitted as a normal market sell
+                    # (for example after a GTT modification), so Upstox can return
+                    # a different order_ref_id even though the broker is flat.
+                    # Accept exactly one completed sell for this instrument after
+                    # this trade's entry; never create a second sell here.
+                    if not sells:
+                        entry_ts = str(row["ts"]).replace("T", " ")[:19]
+                        sells = [o for o in orders
+                                 if o.get("instrument_token") == key
+                                 and o.get("transaction_type") == "SELL"
+                                 and o.get("status") == "complete"
+                                 and o.get("filled_quantity") == quantity
+                                 and str(o.get("order_timestamp", "")) >= entry_ts]
                     if len(sells) != 1:
                         review("Verify flat position " + key)
                         return
