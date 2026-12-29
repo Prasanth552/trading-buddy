@@ -24,6 +24,8 @@ def sized_leg(leg, channel):
     """Always size a fresh copy of the one-lot signal, including on restart."""
     if channel == EIGHT_LOTS:
         return dict(leg, qty=leg["qty"] * 8, floor_step=4000)
+    if channel == "nifty_floor_2k":
+        return dict(leg, qty=leg["qty"] * 2)
     return leg.copy()
 
 

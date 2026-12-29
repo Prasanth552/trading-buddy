@@ -26,7 +26,7 @@ class TestNiftyPaper(TestCase):
         self.assertIsNot(state["nifty_floor_1k"][0],state["nifty_floor_2k"][0])
         self.assertEqual(state[EIGHT_LOTS][0]["qty"], 520)
         self.assertEqual(state["touch"]["qty"], 65)
-        self.assertEqual(state["nifty_floor_2k"][0]["qty"], 65)
+        self.assertEqual(state["nifty_floor_2k"][0]["qty"], 130)
 
     def test_eight_lot_touch_restart_and_net_steps(self):
         t = datetime(2026,12,24,9,15)
@@ -95,7 +95,7 @@ class TestNiftyPaper(TestCase):
         self.assertEqual([original, one, two, eight], run())
         self.assertEqual((eight[0]["qty"],eight[0]["floor"],eight[0]["status"]),(520,8000,"FLOOR"))
         self.assertEqual([r["status"] for r in original], ["SL"])
-        self.assertEqual([r["status"] for r in two], ["SL"])
+        self.assertEqual((two[0]["qty"],two[0]["floor"],two[0]["status"]), (130,2000,"FLOOR"))
         bars[t+timedelta(minutes=4)] = (25190,25100,25180)
         self.assertEqual(len(run()[0]),1)
         bars[t+timedelta(minutes=5)] = (25255,25180,25230)
@@ -103,6 +103,9 @@ class TestNiftyPaper(TestCase):
         reversed_rows = replay(bars,option,25000,4000,channel=EIGHT_LOTS)
         self.assertEqual([r["qty"] for r in reversed_rows],[520,520])
         self.assertEqual([r["status"] for r in original], ["SL", "OPEN"])
+        self.assertEqual(len(two), 1)
+        two = replay(bars, option, 25000, 2000, channel="nifty_floor_2k")
+        self.assertEqual([r["qty"] for r in two], [130,130])
         self.assertEqual([r["status"] for r in two], ["SL", "OPEN"])
         self.assertEqual(len(one), 1)
         self.assertEqual((one[0]["status"], one[0]["floor"], one[0]["exit"]),

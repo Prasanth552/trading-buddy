@@ -1542,7 +1542,7 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
   <div class=choices role=group aria-label="NIFTY paper strategies">
     <button class="subtab active" id=nifty_all onclick="chooseNifty('nifty_all')">Original</button>
     <button class=subtab id=nifty_floor_1k onclick="chooseNifty('nifty_floor_1k')">₹1,000 Floor</button>
-    <button class=subtab id=nifty_floor_2k onclick="chooseNifty('nifty_floor_2k')">₹2,000 Floor</button>
+    <button class=subtab id=nifty_floor_2k onclick="chooseNifty('nifty_floor_2k')">2 lots · ₹2,000 Floor</button>
     <button class=subtab id=nifty_floor_4k_8lot onclick="chooseNifty('nifty_floor_4k_8lot')">8 lots · ₹4,000 Floor</button>
   </div>
   <label id=niftyFilterLabel><input type=checkbox id=niftyFilter onchange="chooseNifty('nifty_all')"> Apply 0.35% opening range filter</label>
@@ -2096,7 +2096,7 @@ function chooseNifty(mode){
   $('niftyPanel').hidden=VIEW!=='trades'||CH!=='nifty';
   $('niftyFilterLabel').hidden=!original;
   const series=original&&$('niftyFilter').checked?'nifty035':mode;
-  const names={nifty_all:'Original',nifty035:'Original · 0.35%',nifty_floor_1k:'₹1,000 Floor',nifty_floor_2k:'₹2,000 Floor',nifty_floor_4k_8lot:'8 lots · ₹4,000 Floor'};
+  const names={nifty_all:'Original',nifty035:'Original · 0.35%',nifty_floor_1k:'₹1,000 Floor',nifty_floor_2k:'2 lots · ₹2,000 Floor',nifty_floor_4k_8lot:'8 lots · ₹4,000 Floor'};
   $('channelName').textContent='NIFTY 1m · '+names[series];
   $('niftyRule').textContent='Paper · Estimated net P&L · Today includes open trades · Totals use closed trades'+
     (original?'':' · No range filter · '+(series==='nifty_floor_4k_8lot'?'₹4,000':'₹1,000')+' steps · Floor exit ends the day');
