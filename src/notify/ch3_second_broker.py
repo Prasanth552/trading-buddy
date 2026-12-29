@@ -13,6 +13,10 @@ ACCOUNT = "63C6MN"
 IST = ZoneInfo("Asia/Kolkata")
 
 
+class OrderRejected(RuntimeError):
+    """Upstox explicitly rejected an order; no reconciliation lock is needed."""
+
+
 def connect():
     from src.broker.upstox_data import UpstoxData
     from src.broker.upstox_client import UpstoxClient
@@ -47,6 +51,7 @@ def fill(data, oid, qty, key, side):
         if order["status"] == "complete" and order["filled_quantity"] == qty and order["average_price"] > 0:
             return float(order["average_price"])
         if order["status"] in ("rejected", "cancelled"):
-            break
+            message = order.get("status_message") or order.get("status_message_raw") or order["status"]
+            raise OrderRejected(f"Order {oid} {order['status']}: {message}")
         time.sleep(.2)
     raise RuntimeError("Unconfirmed fill, reconcile account 2")

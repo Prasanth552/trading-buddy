@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
-from src.notify.ch3_second_broker import ROOT, IST, connect, position, fill
+from src.notify.ch3_second_broker import ROOT, IST, connect, position, fill, OrderRejected
 from src.notify.ch3_second_rules import advance, ladder, OFFSETS
 from datetime import datetime as Clock
 import config
@@ -502,6 +502,13 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
         else:
             review("GTT not confirmed, monitor only")
         marker.unlink()
+    except OrderRejected as exc:
+        # A known broker rejection (for example insufficient margin) means no
+        # position was created. Keep the listener enabled for later signals;
+        # only uncertain fills should force reconciliation/review.
+        marker.unlink(missing_ok=True)
+        log.warning("[CH3] Order rejected: %s", exc)
+        return {"placed": False, "reason": str(exc)}
     except Exception:
         review("Check buy and GTT for " + trade_symbol)
         raise
