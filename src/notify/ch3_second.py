@@ -702,6 +702,30 @@ async def _monitor_positions():
             if not rows:
                 continue
 
+            # Reconcile manual/external closes before applying LTP rules.  A
+            # user can close the position directly in Upstox; without this
+            # check the local row stays OPEN and blocks every later signal.
+            # Check every third cycle to avoid adding a position request to
+            # every 1-second LTP poll.
+            if _wd_counter % 3 == 0:
+                for external_trade in rows:
+                    held = position(market, external_trade["broker_key"], config.UPSTOX_PRODUCT)
+                    if held == 0:
+                        log.warning("[CH3] Broker flat while DB OPEN — reconciling external close: %s",
+                                    external_trade["symbol"])
+                        _close_trade_by_id(external_trade["id"], 0.0, "manual_close")
+                        _peak_net.pop(external_trade["id"], None)
+                    elif held != external_trade["qty"]:
+                        review("External partial position " + external_trade["symbol"])
+                with db.get_conn() as conn:
+                    rows = conn.execute(
+                        "SELECT id, symbol, price, qty, stop_price, target_price, "
+                        "broker_key, channel, targets_remaining, peak_price, ts, gtt_order_id "
+                        "FROM trades WHERE status = 'OPEN' AND channel = 'ch3' AND broker_key IS NOT NULL"
+                    ).fetchall()
+                if not rows:
+                    continue
+
             keys = {r["broker_key"]: r for r in rows}
             from src.broker.upstox_data import UpstoxData
             ud = market
