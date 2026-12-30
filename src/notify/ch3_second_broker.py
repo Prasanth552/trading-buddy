@@ -17,6 +17,23 @@ class OrderRejected(RuntimeError):
     """Upstox explicitly rejected an order; no reconciliation lock is needed."""
 
 
+def _registered_ip_matches(registered: str | None, actual: str) -> bool:
+    """Match Upstox's registered IP, including its privacy-masked form.
+
+    The Upstox ``/v2/user/ip`` endpoint masks octets (for example
+    ``35.227.*.*``), so an exact string comparison would reject the very
+    static IP that is registered on the account.  A wildcard only matches
+    the corresponding octet; it never broadens an unmasked value.
+    """
+    if not registered or not actual:
+        return False
+    expected = registered.strip().split(".")
+    observed = actual.strip().split(".")
+    return len(expected) == len(observed) == 4 and all(
+        want == "*" or want == got for want, got in zip(expected, observed)
+    )
+
+
 def connect():
     from src.broker.upstox_data import UpstoxData
     from src.broker.upstox_client import UpstoxClient
@@ -33,7 +50,8 @@ def connect():
     public = requests.get("http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip",
                           headers={"Metadata-Flavor":"Google"}, timeout=3)
     public.raise_for_status()
-    if not public.text.strip() or public.text.strip() not in (ips.get("primary_ip"), ips.get("secondary_ip")):
+    actual_ip = public.text.strip()
+    if not any(_registered_ip_matches(value, actual_ip) for value in (ips.get("primary_ip"), ips.get("secondary_ip"))):
         raise RuntimeError("Account 2 requires its own registered static IP")
     return data, UpstoxClient(sandbox_token=token)
 
