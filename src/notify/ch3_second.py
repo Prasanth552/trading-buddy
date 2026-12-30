@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import requests
 import threading
 import time as _time
 from concurrent.futures import ThreadPoolExecutor
@@ -420,8 +421,23 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
     def _fetch_ltp() -> float:
         try:
             ud = market
-            ltp_data = ud._get("/v2/market-quote/ltp",
-                               params={"instrument_key": instrument_token}).get("data", {})
+            # Trigger polling must not wait through UpstoxData's long 429
+            # retry chain.  Return no quote and let the loop retry instead.
+            response = requests.get(
+                config.UPSTOX_API_BASE + "/v2/market-quote/ltp",
+                params={"instrument_key": instrument_token},
+                headers=ud._headers(),
+                timeout=5,
+            )
+            if response.status_code == 429:
+                log.warning("LTP rate-limited for %s; retrying on the next poll", instrument_token)
+                return 0.0
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("status") == "error":
+                log.warning("LTP fetch returned an error for %s: %s", instrument_token, payload)
+                return 0.0
+            ltp_data = payload.get("data", {})
             for item in ltp_data.values():
                 lp = item.get("last_price")
                 if lp and lp > 0:
@@ -439,11 +455,19 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
         log.info("[CH3] WAITING for trigger: LTP %.2f < ABOVE %d — polling every 1s (max 10 min)", entry_price, sig.entry_low)
         _notify(f"⏳ *Waiting for trigger*\nLTP ₹{entry_price:.2f} < ABOVE {sig.entry_low}\n{trade_symbol}")
         deadline = _time.time() + 600  # 10 minutes
+        poll_sleep = 1.0
         while _time.time() < deadline:
-            _time.sleep(1)
+            if trade_symbol in _avoid_symbols:
+                _avoid_symbols.discard(trade_symbol)
+                log.info("[CH3] Pending trigger cancelled (AVOID): %s", trade_symbol)
+                _notify(f"🚫 [CH3] Pending signal cancelled (AVOID): {trade_symbol}")
+                return {"placed": False, "reason": f"Avoided while waiting: {trade_symbol}"}
+            _time.sleep(poll_sleep)
             entry_price = _fetch_ltp()
             if entry_price <= 0:
+                poll_sleep = min(poll_sleep + 1.0, 5.0)
                 continue
+            poll_sleep = 1.0
             if entry_price >= sig.entry_low:
                 log.info("[CH3] TRIGGER HIT: LTP %.2f >= %d — entering now", entry_price, sig.entry_low)
                 break
@@ -451,6 +475,10 @@ def _execute_signal_locked(sig: ParsedSignal, trade_symbol: str, *, filter_score
             log.warning("[CH3] Trigger wait expired (10 min): LTP %.2f < %d", entry_price, sig.entry_low)
             _notify(f"⚠️ *Signal expired* — trigger {sig.entry_low} not hit in 10 min\n{trade_symbol}")
             return {"placed": False, "reason": f"Trigger {sig.entry_low} not hit in 10 min (LTP {entry_price})"}
+
+    if entry_price <= 0:
+        log.warning("[CH3] No live LTP for %s; refusing order", trade_symbol)
+        return {"placed": False, "reason": f"No live LTP for {trade_symbol}"}
 
     entry_price = round(entry_price * (1 + SLIPPAGE_PCT), 2)
 
