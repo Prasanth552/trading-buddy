@@ -376,7 +376,11 @@ def write_report(out: Path, meta: dict, signals: list[dict], replay_rows: list[d
 
 async def main_async(args: argparse.Namespace) -> None:
     out = Path(args.output_dir).expanduser()
-    messages, signals = await export_messages(args, out)
+    if args.reuse_export:
+        messages = []
+        signals = [json.loads(line) for line in (out / "signals.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    else:
+        messages, signals = await export_messages(args, out)
     meta = json.loads((out / "export_summary.json").read_text())
     replay_rows = run_replay(signals, args, out) if args.replay else []
     if replay_rows:
@@ -395,6 +399,7 @@ def main() -> None:
     p.add_argument("--output-dir", required=True)
     p.add_argument("--channel-ids", default="")
     p.add_argument("--replay", action="store_true")
+    p.add_argument("--reuse-export", action="store_true", help="reuse messages/signals already exported to output-dir")
     p.add_argument("--fyers-client-id", default="VI9X1PBPCK-200")
     p.add_argument("--fyers-secret", default=os.getenv("FYERS_SECRET_KEY", ""))
     p.add_argument("--fyers-auth-code", default=os.getenv("FYERS_AUTH_CODE", ""))
