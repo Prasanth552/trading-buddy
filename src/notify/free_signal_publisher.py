@@ -145,10 +145,12 @@ def _nifty_events(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
 
 def _cepe_events() -> list[tuple[str, str, str]]:
     out: list[tuple[str, str, str]] = []
+    today = datetime.now(IST).date().isoformat()
     with db.get_conn() as conn:
         rows = conn.execute(
             """SELECT id,symbol,qty,price,status,exit_price,pnl,stop_price,target_price,ts,ts_exit
-               FROM trades WHERE channel='cepe' ORDER BY id"""
+               FROM trades WHERE channel='cepe' AND ts LIKE ? ORDER BY id""",
+            (today + "%",),
         ).fetchall()
     for row in rows:
         trade = dict(row)
@@ -209,9 +211,11 @@ async def run() -> None:
             with db.get_conn() as conn:
                 row = conn.execute("SELECT day,payload FROM nifty_paper ORDER BY day DESC LIMIT 1").fetchone()
             if row:
-                payload = json.loads(row["payload"])
-                payload["day"] = row["day"]
-                events.extend(_nifty_events(payload))
+                today = datetime.now(IST).date().isoformat()
+                if row["day"] == today:
+                    payload = json.loads(row["payload"])
+                    payload["day"] = row["day"]
+                    events.extend(_nifty_events(payload))
             events.extend(_cepe_events())
             for key, state_hash, text in events:
                 if _already_posted(key, state_hash):
