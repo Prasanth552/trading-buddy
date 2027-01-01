@@ -32,6 +32,12 @@ DISCLAIMER = (
 )
 CHANNEL_TITLE = "Market Pulse - Free Practice Signal"
 POLL_SECONDS = float(os.getenv("FREE_SIGNAL_POLL_SECONDS", "2"))
+MORNING_QUOTES = (
+    "Discipline protects capital. Patience protects decisions. Avoid overtrading.",
+    "A good trader waits for a clear setup and accepts that no trade is also a decision.",
+    "Protect your capital first. Consistent process matters more than one exciting trade.",
+    "Patience gives the setup time to prove itself. Discipline keeps risk under control.",
+)
 
 
 def _now() -> str:
@@ -99,6 +105,14 @@ def _header(kind: str) -> str:
 
 def _footer() -> str:
     return f"\n\n⚠️ {DISCLAIMER}"
+
+
+def format_morning_message(day: str) -> str:
+    quote = MORNING_QUOTES[datetime.fromisoformat(day).toordinal() % len(MORNING_QUOTES)]
+    return ("🌅 GOOD MORNING · MARKET PULSE\n\n"
+            f"{quote}\n\n"
+            "Today’s reminder: follow the plan, respect risk and avoid overtrading."
+            + _footer())
 
 
 def format_nifty_event(day: str, index: int, trade: dict[str, Any], event: str) -> str:
@@ -212,6 +226,15 @@ async def run() -> None:
     log.info("Free publisher connected to %s using Telegram account phone suffix %s", destination, os.environ.get("FREE_SIGNAL_ACCOUNT_PHONE", "8903212575"))
     try:
         while True:
+            now = datetime.now(IST)
+            if now.hour == 9 and now.minute < 5:
+                day = now.date().isoformat()
+                key = f"morning:{day}"
+                state_hash = _hash({"day": day, "kind": "morning"})
+                if not _already_posted(key, state_hash):
+                    message = await client.send_message(entity, format_morning_message(day))
+                    _record_post(key, "morning", state_hash, message.id)
+                    log.info("Posted morning message as Telegram message %s", message.id)
             events: list[tuple[str, str, str]] = []
             with db.get_conn() as conn:
                 row = conn.execute("SELECT day,payload FROM nifty_paper ORDER BY day DESC LIMIT 1").fetchone()
