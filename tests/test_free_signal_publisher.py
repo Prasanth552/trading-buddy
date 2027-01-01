@@ -7,6 +7,7 @@ class FreeSignalPublisherTests(unittest.TestCase):
     def setUp(self):
         self.trade = {
             "symbol": "NIFTY 25200 CE",
+            "qty": 130,
             "buy": 137.35,
             "stop": 25138.8,
             "entry": "09:17:05",
@@ -19,8 +20,10 @@ class FreeSignalPublisherTests(unittest.TestCase):
     def test_nifty_entry_sanitizes_internal_fields(self):
         text = format_nifty_event("2027-01-01", 0, self.trade, "ENTRY")
         self.assertIn("FREE PAPER SIGNAL", text)
+        self.assertIn("Lots: 2", text)
         self.assertIn("Entry: ₹137.35", text)
         self.assertIn("SL: 25,138.80 (index)", text)
+        self.assertIn("Target: ₹2,000 profit", text)
         self.assertNotIn("nifty_floor_2k", text)
 
     def test_nifty_floor_event_is_stable_until_floor_changes(self):

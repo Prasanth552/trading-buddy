@@ -37,8 +37,11 @@ async def main(day: str) -> None:
         int(os.environ["FREE_SIGNAL_CHANNEL_ID"][4:]),
         int(os.environ["FREE_SIGNAL_CHANNEL_ACCESS_HASH"]),
     )
+    parent_id = None
     for key, _, text in events:
-        message = await client.send_message(peer, text)
+        message = await client.send_message(peer, text, reply_to=parent_id or None)
+        if key.endswith(":entry"):
+            parent_id = message.id
         print(f"posted {key} as {message.id}")
     await client.disconnect()
 

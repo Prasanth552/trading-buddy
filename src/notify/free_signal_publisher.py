@@ -58,6 +58,13 @@ def _index(value: Any) -> str:
         return "—"
 
 
+def _lots(qty: Any) -> int:
+    try:
+        return max(1, round(float(qty) / 65))
+    except (TypeError, ValueError):
+        return 1
+
+
 def _ensure_state_table() -> None:
     with db.get_conn() as conn:
         conn.execute("""
@@ -99,6 +106,22 @@ def _record_post(source_key: str, source_kind: str, state_hash: str, message_id:
         )
 
 
+def _parent_message_id(source_key: str) -> int | None:
+    if source_key.startswith("nifty:"):
+        parts = source_key.split(":")
+        parent = ":".join(parts[:3]) + ":entry"
+    elif source_key.startswith("cepe:"):
+        parent = source_key.split(":")[0] + ":" + source_key.split(":")[1] + ":entry"
+    else:
+        return None
+    with db.get_conn() as conn:
+        row = conn.execute(
+            "SELECT telegram_message_id FROM free_signal_posts WHERE source_key=?",
+            (parent,),
+        ).fetchone()
+    return int(row["telegram_message_id"]) if row and row["telegram_message_id"] else None
+
+
 def _header(kind: str) -> str:
     return "FREE PAPER SIGNAL\n\n"
 
@@ -122,19 +145,18 @@ def format_nifty_event(day: str, index: int, trade: dict[str, Any], event: str) 
     stamp = trade.get("entry", "")
     if event == "ENTRY":
         body = (f"{_header('NIFTY 1m')}"
-                f"{symbol}\nEntry: {entry}\nSL: {stop} (index)\n"
-                "Targets: Managed by paper trailing\n"
+                f"{symbol}\nLots: {_lots(trade.get('qty'))}\nEntry: {entry}\nSL: {stop} (index)\n"
+                "Target: ₹2,000 profit\n"
                 f"Time: {stamp}")
     elif event == "FLOOR":
         body = (f"{_header('NIFTY 1m')}"
-                f"{symbol}\nUpdate: Profit floor locked\n"
-                f"Current paper value: {_money(trade.get('mark'))}\n"
+                f"{symbol}\nTarget hit: {_money(trade.get('floor'))} profit\n"
+                f"P&L: {_money(trade.get('net'))}\n"
                 f"Time: {trade.get('checked', stamp)}")
     else:
         body = (f"{_header('NIFTY 1m')}"
                 f"{symbol}\nClosed: {trade.get('status', 'CLOSED')}\n"
-                f"Exit: {_money(trade.get('mark'))}\n"
-                f"Paper P&L: {_money(trade.get('net'))}\n"
+                f"P&L: {_money(trade.get('net'))}\n"
                 f"Time: {trade.get('exit', trade.get('checked', stamp))}")
     return body + _footer()
 
@@ -170,22 +192,22 @@ def _cepe_events() -> list[tuple[str, str, str]]:
         trade = dict(row)
         key = f"cepe:{trade['id']}"
         entry = (f"{_header('PECE')}"
-                 f"{trade['symbol']}\nEntry: {_money(trade.get('price'))}\n"
-                 f"SL: {_money(trade.get('stop_price'))}\nTargets: Managed by paper trailing\n"
+                 f"{trade['symbol']}\nLots: {_lots(trade.get('qty'))}\nEntry: {_money(trade.get('price'))}\n"
+                 f"SL: {_money(trade.get('stop_price'))}\nTarget: ₹1,000 profit\n"
                  f"Time: {trade.get('ts')}")
         state = {k: trade.get(k) for k in ("symbol", "price", "stop_price", "ts")}
         out.append((key + ":entry", _hash(state), entry + _footer()))
         update_state = {k: trade.get(k) for k in ("status", "stop_price", "target_price")}
         if trade.get("status") == "OPEN" and trade.get("stop_price"):
             out.append((key + ":update", _hash(update_state),
-                        f"{_header('PECE')}{trade['symbol']}\nUpdate: Stop-loss / trail changed\n"
+                        f"{_header('PECE')}{trade['symbol']}\nStop-loss updated\n"
                         f"SL: {_money(trade.get('stop_price'))}" + _footer()))
         if trade.get("status") and trade.get("status") != "OPEN":
             close_state = {k: trade.get(k) for k in ("status", "exit_price", "pnl", "ts_exit")}
             out.append((key + ":close", _hash(close_state),
                         f"{_header('PECE')}{trade['symbol']}\nClosed: {trade.get('status')}\n"
                         f"Exit: {_money(trade.get('exit_price'))}\n"
-                        f"Paper P&L: {_money(trade.get('pnl'))}\n"
+                        f"P&L: {_money(trade.get('pnl'))}\n"
                         f"Time: {trade.get('ts_exit') or _now()}" + _footer()))
     return out
 
@@ -249,7 +271,8 @@ async def run() -> None:
             for key, state_hash, text in events:
                 if _already_posted(key, state_hash):
                     continue
-                message = await client.send_message(entity, text)
+                parent_id = _parent_message_id(key)
+                message = await client.send_message(entity, text, reply_to=parent_id or None)
                 _record_post(key, "nifty" if key.startswith("nifty:") else "cepe", state_hash, message.id)
                 log.info("Posted %s as Telegram message %s", key, message.id)
             await asyncio.sleep(POLL_SECONDS)
