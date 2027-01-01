@@ -54,7 +54,7 @@ ENTRY_RE = re.compile(
 )
 SL_RE = re.compile(rf"(?:S/?L|STOP\s*LOSS|STOPLOSS|STOP)\s*[:=\-]{{0,2}}\s*({NUMBER})", re.I)
 TARGET_RE = re.compile(
-    r"(?:TARGETS?|TG(?:T|TS)?)\s*[:=\-]{0,2}\s*(.*?)(?=\s+(?:S/?L|STOP\s*LOSS|STOPLOSS|STOP)\b|$)",
+    r"(?:TARGETS?|TG(?:T|TS)?|TRGT)\s*[:=\-]{0,2}\s*(.*?)(?=\s+(?:S/?L|STOP\s*LOSS|STOPLOSS|STOP)\b|$)",
     re.I,
 )
 ACTION_RE = re.compile(r"\b(BUY|SELL|ABOVE|ENTRY|ENTER|CALL|PUT)\b", re.I)
