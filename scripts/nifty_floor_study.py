@@ -80,16 +80,31 @@ def hit(buy, bar, floor, level, order, qty=QTY, step=1000):
     return floor, None
 
 
-def run(day, bars, fast, expiry, level, order, *, qty=QTY, step=1000, options=premium, limit=LIMIT):
+def run(day, bars, fast, expiry, level, order, *, qty=QTY, step=1000, options=premium,
+        limit=LIMIT, recorded=None):
+    """Return simulated legs only. A supplied DB history fixes the starting state."""
     assert len(bars) == 375
     base = int(datetime.combine(day, datetime.min.time(), m.IST).timestamp()) + 33300
     high, low = bars[0][1:3]
     side = required = None
     start = 1
     trades = []
+    realized = 0
+    if recorded is not None:
+        if not recorded or recorded[-1]["status"] != "FLOOR":
+            return []
+        last = recorded[-1]
+        realized = sum(round(r["net"]*100) for r in recorded)
+        if realized <= -limit*100:
+            return []
+        qty, step = last["qty"], last.get("floor_step", 1000)
+        exit_time = datetime.fromisoformat(f"{day}T{last['exit']}").replace(tzinfo=m.IST)
+        start = (int(exit_time.timestamp()) - base + 59)//60
+        if not 1 <= start <= 375 or str(expiry) != last["expiry"] or not level:
+            raise ValueError("Invalid recorded floor exit")
     while start < 375:
         for i in range(start,375):
-            after_floor = trades and trades[-1]["reason"] == "FLOOR"
+            after_floor = trades[-1]["reason"] == "FLOOR" if trades else recorded is not None
             prior_close = bars[i-1][3] if after_floor else None
             side, spot = signal(high, low, side, bars[i][1:4], required, prior_close)
             if spot is not None:
@@ -104,7 +119,7 @@ def run(day, bars, fast, expiry, level, order, *, qty=QTY, step=1000, options=pr
         entry = touch+5
         if entry >= base+22500:
             break
-        source = "Retest 5s" if trades else "5s"
+        source = "Retest 5s" if trades or recorded else "5s"
         strike = round(spot/50)*50
         prices = options(expiry, strike, side)
         buy = prices[entry-5][3]
@@ -126,7 +141,8 @@ def run(day, bars, fast, expiry, level, order, *, qty=QTY, step=1000, options=pr
         trades.append(dict(entry=entry, exit=end, source=source, expiry=str(expiry),
                            strike=strike, side=side, buy=buy, sell=sell, floor=floor,
                            net=net(buy,sell,qty), reason=reason))
-        if reason == "EOD" or sum(t["net"] for t in trades) <= -limit:
+        realized += round(trades[-1]["net"]*100)
+        if reason == "EOD" or realized <= -limit*100:
             break
         required = side = None if reason == "FLOOR" else ("PE" if side == "CE" else "CE")
         start = (end-base+59)//60
