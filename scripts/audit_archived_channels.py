@@ -36,9 +36,10 @@ MONTHS = {name.lower(): i for i, name in enumerate(
 )}
 INDEXES = {"NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY"}
 
+STRIKE = r"(?:\d{1,3}(?:,\d{3})+|\d{4,6})"
 CONTRACT_RE = re.compile(
-    r"(?P<strike>\d{4,6})\s*(?P<otype>CE|PE|CALL|PUT)\b|"
-    r"\b(?P<otype2>CE|PE|CALL|PUT)\s*(?P<strike2>\d{4,6})",
+    rf"(?P<strike>{STRIKE})\s*(?P<otype>CE|PE|CALL|PUT)\b|"
+    rf"\b(?P<otype2>CE|PE|CALL|PUT)\s*(?P<strike2>{STRIKE})",
     re.I,
 )
 SYMBOL_RE = re.compile(
