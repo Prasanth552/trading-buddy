@@ -264,6 +264,97 @@ def fetch_candles(symbol: str, day: date, client: str, token: str, cache: Path) 
     return symbol, rows
 
 
+UNDERLYING_SYMBOLS = {
+    "NIFTY": "NSE:NIFTY50-INDEX",
+    "BANKNIFTY": "NSE:NIFTYBANK-INDEX",
+    "SENSEX": "BSE:SENSEX-INDEX",
+}
+
+
+def _fyers_get(path: str, params: dict, client: str, token: str) -> dict:
+    r = requests.get("https://api-t1.fyers.in/data" + path,
+                     headers={"Authorization": f"{client}:{token}"}, params=params, timeout=30)
+    payload = r.json()
+    if payload.get("s") not in {"ok", "no_data"}:
+        raise RuntimeError(f"FYERS {path} failed: {payload.get('code')} {payload.get('message')}")
+    return payload
+
+
+def official_expiries(underlying: str, start: date, end: date, client: str, token: str, cache: Path) -> list[date]:
+    key = f"expiry-{underlying}-{start}-{end}.json"
+    path = cache / key
+    if path.exists():
+        return [date.fromisoformat(x) for x in json.loads(path.read_text())]
+    payload = _fyers_get("/history/fno/expired/expiry-dates", {
+        "symbol": UNDERLYING_SYMBOLS[underlying], "range_from": str(start), "range_to": str(end), "date_format": 1,
+    }, client, token)
+    values = payload.get("data", {}).get("expiry_dates", {}).get("options", [])
+    dates = sorted({date.fromisoformat(x) for x in values})
+    cache.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([x.isoformat() for x in dates]))
+    return dates
+
+
+def official_contracts(underlying: str, expiry: date, client: str, token: str, cache: Path) -> list[str]:
+    key = f"contracts-{underlying}-{expiry}.json"
+    path = cache / key
+    if path.exists():
+        return json.loads(path.read_text())
+    payload = _fyers_get("/history/fno/expired/underlying-symbols", {
+        "symbol": UNDERLYING_SYMBOLS[underlying], "expiry_date": str(expiry),
+    }, client, token)
+    values = payload.get("data", {}).get("contracts", {}).get("options", [])
+    cache.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(values))
+    return values
+
+
+def resolve_official_contract(sig: dict, expiries: list[date], client: str, token: str, cache: Path) -> tuple[date | None, str | None]:
+    if not expiries:
+        return None, None
+    day = date.fromisoformat(sig["ts"][:10])
+    hint = expiry_hint(sig.get("text_normalized", ""), day)
+    if hint:
+        candidates = sorted(expiries, key=lambda x: abs((x - hint).days))
+    else:
+        future = [x for x in expiries if x >= day]
+        candidates = future or expiries[-3:]
+    suffix = f"{int(sig['strike'])}{sig['option_type']}"
+    for expiry in candidates[:4]:
+        options = official_contracts(sig["symbol"], expiry, client, token, cache)
+        matches = [x for x in options if x.upper().endswith(suffix.upper())]
+        if matches:
+            return expiry, matches[0]
+    return None, None
+
+
+def fetch_expired_candles(symbol: str, day: date, client: str, token: str, cache: Path) -> tuple[str | None, list[list]]:
+    key = f"expired-{day.isoformat()}-{symbol.replace(':', '_')}-5s.json"
+    path = cache / key
+    miss = cache / (key + ".miss")
+    if path.exists():
+        return symbol, json.loads(path.read_text())
+    if miss.exists():
+        return None, []
+    try:
+        payload = _fyers_get("/history/fno/expired/historical-data", {
+            "symbol": symbol, "resolution": "5S", "date_format": 1,
+            "range_from": str(day), "range_to": str(day), "include_oi": 0, "include_greeks": 0,
+        }, client, token)
+    except Exception:
+        cache.mkdir(parents=True, exist_ok=True)
+        miss.touch()
+        return None, []
+    rows = payload.get("candles") or []
+    cache.mkdir(parents=True, exist_ok=True)
+    if not rows:
+        miss.touch()
+        return None, []
+    rows = sorted({row[0]: row for row in rows}.values(), key=lambda x: x[0])
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    return symbol, rows
+
+
 def replay(signal: dict, bars: list[list]) -> dict:
     entry = signal.get("entry_low")
     stop = signal.get("stop_loss")
@@ -322,22 +413,27 @@ def run_replay(signals: list[dict], args: argparse.Namespace, out: Path) -> list
             key = (sig["channel_id"], sig["message_id"], sig["symbol"], int(sig["strike"]), sig["option_type"], sig["ts"][:10])
             unique[key] = sig
     results = []
+    expiry_cache: dict[str, list[date]] = {}
+    end_date = min(date.today() - timedelta(days=1), max(date.fromisoformat(s["ts"][:10]) for s in unique.values()))
+    start_date = min(date.fromisoformat(s["ts"][:10]) for s in unique.values())
+    for underlying in {s["symbol"] for s in unique.values()}:
+        if underlying in UNDERLYING_SYMBOLS:
+            expiry_cache[underlying] = official_expiries(underlying, start_date, end_date, client, token, cache)
     for i, sig in enumerate(unique.values(), 1):
         day = date.fromisoformat(sig["ts"][:10])
         found = None
-        hint = expiry_hint(sig.get("text_normalized", ""), day)
-        for fsym in fyers_symbols(sig["symbol"], int(sig["strike"]), sig["option_type"], day, hint):
-            fsym, bars = fetch_candles(fsym, day, client, token, cache)
+        expiry, fsym = resolve_official_contract(sig, expiry_cache.get(sig["symbol"], []), client, token, cache)
+        if fsym:
+            fsym, bars = fetch_expired_candles(fsym, day, client, token, cache)
             if bars:
-                found = (fsym, bars)
-                break
-            time.sleep(0.03)
+                found = (expiry, fsym, bars)
         result = {"channel_id": sig["channel_id"], "channel_name": sig["channel_name"], "message_id": sig["message_id"],
                   "ts": sig["ts"], "signal": f"{sig['symbol']} {int(sig['strike'])} {sig['option_type']}",
                   "entry_low": sig.get("entry_low"), "stop_loss": sig.get("stop_loss"), "targets": sig.get("targets", [])}
         if found:
-            result["fyers_symbol"] = found[0]
-            result.update(replay(sig, found[1]))
+            result["expiry_date"] = found[0].isoformat() if found[0] else None
+            result["fyers_symbol"] = found[1]
+            result.update(replay(sig, found[2]))
         else:
             result["outcome"] = "contract-unresolved"
         results.append(result)
