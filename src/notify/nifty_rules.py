@@ -22,7 +22,7 @@ def retested(side, level, high, low):
     return low <= level if side == "CE" else high >= level
 
 
-def signal(high, low, side, bar, required=None):
+def signal(high, low, side, bar, required=None, previous_close=None):
     """Confirm breakout by close, then wait for a later return, including gaps."""
     h, l, close = bar
     if side and (required is None or side == required):
@@ -30,4 +30,8 @@ def signal(high, low, side, bar, required=None):
         if retested(side, level, h, l):
             return side, level
     breakout = "CE" if close > high else "PE" if close < low else None
+    # After a floor exit, remaining outside the range is not a fresh breakout.
+    if side is None and previous_close is not None:
+        if (breakout == "CE" and previous_close > high) or (breakout == "PE" and previous_close < low):
+            return None, None
     return (breakout if required is None or breakout == required else None), None

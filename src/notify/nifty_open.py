@@ -63,13 +63,16 @@ def replay(bars, option, limit, threshold=None, samples=None, touch=None, pendin
     trades = []
     realized = 0
     last = max(bars)
-    for t in sorted(bars)[1:]:
+    times = sorted(bars)
+    for i, t in enumerate(times[1:], 1):
         h, l, spot = bars[t]
         end = (t + timedelta(minutes=1)).strftime("%H:%M")
         eod = end == "15:30"
         if not position:
             previous = side
-            side, level = signal(high, low, side, bars[t], required)
+            after_floor = trades and trades[-1]["status"] == "FLOOR"
+            prior_close = bars[times[i-1]][2] if after_floor else None
+            side, level = signal(high, low, side, bars[t], required, prior_close)
             if previous and touch and touch["entry"][:5] == t.strftime("%H:%M"):
                 side = previous
                 position = sized_leg(touch, channel)
@@ -82,28 +85,34 @@ def replay(bars, option, limit, threshold=None, samples=None, touch=None, pendin
                 spot = level
         if position:
             stopped = spot < low if side == "CE" else spot > high
+            floor_exit = False
             if threshold:
                 for stamp, price in (samples or {}).get((position["symbol"], t.strftime("%H:%M")), ()):
                     if stamp <= position["entry"]:
                         continue
                     if mark_position(position, price, stamp, threshold):
-                        return trades
+                        floor_exit = True
+                        break
             if not (stopped or eod or t == last or threshold):
                 continue
-            if t not in premiums and not (stopped or eod or t == last):
-                continue
-            if mark_position(position, premiums[t][2], end, threshold):
-                return trades
-            if not (stopped or eod):
-                continue
-            position.update(exit=end, status="EOD" if eod else "SL")
+            if not floor_exit:
+                if t not in premiums and not (stopped or eod or t == last):
+                    continue
+                floor_exit = mark_position(position, premiums[t][2], end, threshold)
+            if not floor_exit:
+                if not (stopped or eod):
+                    continue
+                position.update(exit=end, status="EOD" if eod else "SL")
             realized += position["net"]
             if eod or realized <= -limit:
                 return trades
             # The stop close confirms the other breakout. Never fill on that close.
-            required = side = "PE" if side == "CE" else "CE"
+            required = side = None if floor_exit else ("PE" if side == "CE" else "CE")
+            saved = retests or {}
+            touch = saved.get(f"{channel}/{position['exit']}")
+            if not floor_exit and touch is None:
+                touch = saved.get(end)  # older, shared SL observations
             position = None
-            touch = (retests or {}).get(end)
             continue
         if eod:
             break
@@ -111,13 +120,12 @@ def replay(bars, option, limit, threshold=None, samples=None, touch=None, pendin
         expiry, qty, premiums = option(strike, side)
         buy = premiums[t][2]
         position = sized_leg(new_leg(strike, side, expiry, qty, end, buy, spot, high, low), channel)
-        position["source"] = "SL retest · minute close" if trades else "Minute close fallback"
+        position["source"] = "Retest · minute close" if trades else "Minute close fallback"
         trades.append(position)
     if not position and side and touch and touch["entry"][:5] == (last + timedelta(minutes=1)).strftime("%H:%M"):
         trades.append(sized_leg(touch, channel))
     elif not position and side and pending is not None and last.strftime("%H:%M") < "15:29":
-        pending["side"] = side
-        pending.setdefault("channels", []).append(channel)
+        pending[channel] = side
     return trades
 
 
@@ -193,14 +201,13 @@ def snapshot(now, samples=None, touch=None, retests=None):
     for channel, threshold in FLOORS.items():
         result[channel] = replay(bars, option, MAX_DAILY_LOSS_PER_STRATEGY[channel],
                                  threshold, samples, touch, pending, channel, retests)
-    result["pending"] = pending.get("side")
-    result["eligible"] = pending.get("channels", [])
+    result["pending"] = pending
     return result
 
 
 def open_floors(result):
     for channel, threshold in FLOORS.items():
-        trades = result[channel]
+        trades = result.get(channel)
         if trades and trades[-1]["status"] == "OPEN":
             yield trades[-1], threshold
 
@@ -212,52 +219,64 @@ def quotes(keys):
     response.raise_for_status()
     prices = {item["instrument_token"]: item["last_price"]
               for item in response.json()["data"].values() if item.get("last_price", 0) > 0}
-    return [prices[key] for key in keys]
+    return [prices.get(key) for key in keys]
 
 
 def observe(result, now):
-    side = result.get("pending")
+    """Quote pending entries and open positions together, once per instrument."""
+    pending = result["pending"]
     expiry, contracts = master(now.date())
-    if side:
+    keys = [INDEX] if pending else []
+    active = list(open_floors(result))
+    symbols = {}
+    for position, _ in active:
+        symbol = position["symbol"]
+        _, strike, kind = symbol.split()
+        symbols[symbol] = contracts[int(strike), kind][0]
+    keys.extend(symbols.values())
+    setups = {}
+    for channel, side in pending.items():
         level = result["high" if side == "CE" else "low"]
         strike = round(level / 50) * 50
         key, qty = contracts[strike, side]
-        index, price = quotes([INDEX, key])
-    else:
-        position, _ = next(open_floors(result))
-        symbol = position["symbol"]
-        _, strike, kind = symbol.split()
-        price, = quotes([contracts[int(strike), kind][0]])
+        setups[channel] = (side, level, strike, key, qty)
+        keys.append(key)
+    keys = list(dict.fromkeys(keys))
+    prices = dict(zip(keys, quotes(keys)))
+    if not any(prices.values()):
+        raise ValueError("No usable NIFTY quotes")
     observed = mc.now_ist()
-    if observed.strftime("%Y-%m-%d %H:%M") != now.strftime("%Y-%m-%d %H:%M"):
+    if observed.replace(second=0, microsecond=0) != now.replace(second=0, microsecond=0):
         return
     stamp = observed.strftime("%H:%M:%S")
-    if side:
-        if not retested(side, level, index, index):
-            return
-        leg = new_leg(strike, side, expiry, qty, stamp, price, level, result["high"], result["low"])
-        eligible = result["eligible"]
-        prior = result[eligible[0]]
+    for position, threshold in active:
+        price = prices[symbols[position["symbol"]]]
+        if price is not None:
+            mark_position(position, price, stamp, threshold)
+    samples = [(symbol, stamp, prices[key]) for symbol, key in symbols.items() if prices[key] is not None]
+    for channel, (side, level, strike, key, qty) in setups.items():
+        if prices[INDEX] is None or prices[key] is None:
+            continue
+        if not retested(side, level, prices[INDEX], prices[INDEX]):
+            continue
+        leg = new_leg(strike, side, expiry, qty, stamp, prices[key], level, result["high"], result["low"])
+        prior = result[channel]
         if prior:
-            leg["source"] = "Observed SL retest"
-            result["retests"][prior[-1]["exit"]] = leg
+            leg["source"] = "Observed retest after " + prior[-1]["status"]
+            result["retests"][f"{channel}/{prior[-1]['exit']}"] = leg
         else:
             leg["source"] = "Observed retest"
             result["touch"] = leg
-        for channel in eligible:
-            result[channel].append(sized_leg(leg, channel))
-        result.update(pending=None, eligible=[])
-        save(str(now.date()), result)
-    else:
-        for position, threshold in open_floors(result):
-            mark_position(position, price, stamp, threshold)
-        save(str(now.date()), result, (symbol, stamp, price))
+        prior.append(sized_leg(leg, channel))
+        del pending[channel]
+    if samples or len(pending) != len(setups):
+        save(str(now.date()), result, samples)
 
 
-def save(day, result, sample=None):
+def save(day, result, samples=()):
     with db.get_conn() as conn:
-        if sample:
-            conn.execute("INSERT INTO nifty_floor_quotes VALUES (?,?,?,?)", (day, *sample))
+        conn.executemany("INSERT INTO nifty_symbol_quotes VALUES (?,?,?,?)",
+                         [(day, *sample) for sample in samples])
         conn.execute("INSERT OR REPLACE INTO nifty_paper VALUES (?,?)",
                      (day, json.dumps(result)))
 
@@ -265,8 +284,11 @@ def save(day, result, sample=None):
 def read_samples(day):
     samples = {}
     with db.get_conn() as conn:
-        for symbol, stamp, price in conn.execute(
-                "SELECT symbol,stamp,price FROM nifty_floor_quotes WHERE day=? ORDER BY stamp", (day,)):
+        for symbol, stamp, price in conn.execute("""
+                SELECT symbol,stamp,price FROM nifty_floor_quotes WHERE day=?
+                UNION ALL
+                SELECT symbol,stamp,price FROM nifty_symbol_quotes WHERE day=? ORDER BY stamp
+                """, (day, day)):
             samples.setdefault((symbol, stamp[:5]), []).append((stamp, price))
     return samples
 
@@ -276,6 +298,9 @@ def main():
         conn.execute("CREATE TABLE IF NOT EXISTS nifty_paper(day TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         conn.execute("""CREATE TABLE IF NOT EXISTS nifty_floor_quotes(
             day TEXT, symbol TEXT, stamp TEXT, price REAL, PRIMARY KEY(day,stamp))""")
+        # Legacy quotes allow only one contract per second. Keep history intact.
+        conn.execute("""CREATE TABLE IF NOT EXISTS nifty_symbol_quotes(
+            day TEXT, symbol TEXT, stamp TEXT, price REAL, PRIMARY KEY(day,stamp,symbol))""")
     completed = None
     next_poll = 0
     result = None

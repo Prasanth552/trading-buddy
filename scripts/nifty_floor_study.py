@@ -52,33 +52,35 @@ def premium(expiry, strike, side):
     return {ts: (o,h,l,c) for ts,o,h,l,c,*_ in rows if c > 0}
 
 
-def net(buy, sell):
-    return round(round((sell-buy)*QTY, 2) - calc_charges(buy,sell,QTY)["total"], 2)
+def net(buy, sell, qty=QTY):
+    return round(round((sell-buy)*qty, 2) - calc_charges(buy,sell,qty)["total"], 2)
 
 
-def hit(buy, bar, floor, level, order):
+def hit(buy, bar, floor, level, order, qty=QTY, step=1000):
     """Simulate continuous crossing after the open. Gaps fill at the observed open."""
+    if level is None:
+        return 0, None
     o,h,l,c = bar
     path = [c] if order == "close" else [o,h,l,c] if order == "HL" else [o,l,h,c]
     for i, price in enumerate(path):
-        value = net(buy, price)
+        value = net(buy, price, qty)
         if floor and value <= floor:
             if i:
                 # First tradable premium tick at or below the stop on a descent.
                 lo, hi = round(price*20), round(path[i-1]*20)
                 while hi-lo > 1:
                     mid = (lo+hi)//2
-                    if net(buy,mid/20) <= floor:
+                    if net(buy,mid/20,qty) <= floor:
                         lo = mid
                     else:
                         hi = mid
                 price = lo/20
             return floor, price
-        floor = advance_floor(value, level, floor)
+        floor = advance_floor(value, level, floor, step)
     return floor, None
 
 
-def run(day, bars, fast, expiry, level, order):
+def run(day, bars, fast, expiry, level, order, *, qty=QTY, step=1000, options=premium, limit=LIMIT):
     assert len(bars) == 375
     base = int(datetime.combine(day, datetime.min.time(), m.IST).timestamp()) + 33300
     high, low = bars[0][1:3]
@@ -87,7 +89,9 @@ def run(day, bars, fast, expiry, level, order):
     trades = []
     while start < 375:
         for i in range(start,375):
-            side, spot = signal(high, low, side, bars[i][1:4], required)
+            after_floor = trades and trades[-1]["reason"] == "FLOOR"
+            prior_close = bars[i-1][3] if after_floor else None
+            side, spot = signal(high, low, side, bars[i][1:4], required, prior_close)
             if spot is not None:
                 break
         else:
@@ -100,13 +104,13 @@ def run(day, bars, fast, expiry, level, order):
         entry = touch+5
         if entry >= base+22500:
             break
-        source = "SL retest 5s" if trades else "5s"
+        source = "Retest 5s" if trades else "5s"
         strike = round(spot/50)*50
-        prices = premium(expiry, strike, side)
+        prices = options(expiry, strike, side)
         buy = prices[entry-5][3]
         floor = 0
         for t in range(entry, base+22500, 5):
-            floor, sell = hit(buy, prices[t], floor, level, order)
+            floor, sell = hit(buy, prices[t], floor, level, order, qty, step)
             end = t+5
             if sell is not None:
                 reason = "FLOOR"
@@ -121,11 +125,11 @@ def run(day, bars, fast, expiry, level, order):
                 break
         trades.append(dict(entry=entry, exit=end, source=source, expiry=str(expiry),
                            strike=strike, side=side, buy=buy, sell=sell, floor=floor,
-                           net=net(buy,sell), reason=reason))
-        if reason != "SL" or sum(t["net"] for t in trades) <= -LIMIT:
+                           net=net(buy,sell,qty), reason=reason))
+        if reason == "EOD" or sum(t["net"] for t in trades) <= -limit:
             break
-        required = side = "PE" if side == "CE" else "CE"
-        start = (end-base)//60
+        required = side = None if reason == "FLOOR" else ("PE" if side == "CE" else "CE")
+        start = (end-base+59)//60
     return trades
 
 
@@ -145,7 +149,7 @@ if __name__ == "__main__":
             errors.append(d)
     if errors:
         raise SystemExit("Incomplete sessions: "+str(len(errors)))
-    (ROOT/"nov20-dec24-crossing.json").write_text(json.dumps(output))
+    (ROOT/"nov20-dec24-per-trade.json").write_text(json.dumps(output))
     for order,variants in output.items():
         for level,days in variants.items():
             pnl = [round(t["net"]*100) for trades in days.values() for t in trades]

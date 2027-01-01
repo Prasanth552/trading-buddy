@@ -10,9 +10,8 @@ from src.notify.nifty_open import new_leg, observe
 class TestNiftyPaper(TestCase):
     def test_pending_quote_arms_only_unfiltered_variants_on_return(self):
         t = datetime(2026,12,24,9,17,12)
-        state = dict(high=25300, low=25200, filtered=True, pending="CE", nifty035=[])
-        state["eligible"] = ["nifty_all", *FLOORS]
-        state.update({key: [] for key in state["eligible"]})
+        state = dict(high=25300, low=25200, filtered=True, pending=dict.fromkeys(["nifty_all", *FLOORS], "CE"), nifty035=[])
+        state.update({key: [] for key in state["pending"]})
         with patch("src.notify.nifty_open.master", return_value=(t.date(),{(25300,"CE"):("key",65)})), \
              patch("src.notify.nifty_open.quotes", side_effect=[[25301,101],[25300,102]]), \
              patch("src.notify.nifty_open.mc.now_ist", return_value=t), \
@@ -61,8 +60,7 @@ class TestNiftyPaper(TestCase):
         pending = {}
         channel = "nifty_floor_2k"
         self.assertEqual(replay(bars, None, 25000, pending=pending, channel=channel), [])
-        state = dict(high=25216.55, low=25138.80, pending=pending["side"],
-                     eligible=pending["channels"], nifty_floor_2k=[])
+        state = dict(high=25216.55, low=25138.80, pending=pending, nifty_floor_2k=[])
         now = t+timedelta(minutes=2)
         with patch("src.notify.nifty_open.master", return_value=(t.date(),{(25200,"CE"):("key",65)})), \
              patch("src.notify.nifty_open.quotes", return_value=[25216.15,99]), \
@@ -147,10 +145,9 @@ class TestNiftyPaper(TestCase):
             return t.date(), 65, {k: (0,0,100) for k in bars}
         pending = {}
         rows = replay(bars, option, 25000, pending=pending, channel="nifty_all")
-        self.assertEqual(pending, {"side":"CE", "channels":["nifty_all"]})
+        self.assertEqual(pending, {"nifty_all":"CE"})
         self.assertEqual([r["status"] for r in rows], ["SL"])
-        state = dict(high=25401.30, low=25332.85, pending=pending["side"],
-                     eligible=pending["channels"], retests={}, nifty_all=rows,
+        state = dict(high=25401.30, low=25332.85, pending=pending, retests={}, nifty_all=rows,
                      nifty_floor_1k=[{"status":"FLOOR"}])
         now = t + timedelta(minutes=5, seconds=12)
         with patch("src.notify.nifty_open.master", return_value=(t.date(),{(25400,"CE"):("key",65)})), \
@@ -160,11 +157,55 @@ class TestNiftyPaper(TestCase):
             observe(state, now)
         self.assertEqual(len(state["nifty_floor_1k"]), 1)
         self.assertEqual([r["status"] for r in rows], ["SL","OPEN"])
-        self.assertEqual(state["retests"]["09:19"]["entry"], "09:20:12")
+        self.assertEqual(state["retests"]["nifty_all/09:19"]["entry"], "09:20:12")
         for _ in range(2):
-            restored = replay(bars, option, 25000, retests=state["retests"])
+            restored = replay(bars, option, 25000, channel="nifty_all", retests=state["retests"])
             self.assertEqual([r["buy"] for r in restored], [100,97])
             bars[now.replace(second=0)] = (25407,25400.05,25400.60)
+
+    def test_floor_requires_new_cross_and_later_retest(self):
+        t = datetime(2026, 12, 28, 9, 15)
+        bars = {t + timedelta(minutes=i): row for i,row in enumerate([
+            (25300,25200,25250), (25320,25250,25310), (25315,25290,25305),
+            (25325,25301,25320), (25340,25305,25330), (25340,25250,25280)])}
+        samples = {("NIFTY 25300 CE","09:18"): [("09:18:05",120),("09:18:15",114)]}
+        def option(strike, side):
+            return t.date(),65,{k:(0,0,100) for k in bars}
+        def run():
+            return replay(bars,option,25000,1000,samples,channel="nifty_floor_1k")
+        self.assertEqual([r["status"] for r in run()], ["FLOOR"])
+        for breakout, retest, side in [
+                ((25315,25270,25310),(25315,25300,25305),"CE"),
+                ((25280,25175,25190),(25210,25180,25198),"PE")]:
+            bars[t+timedelta(minutes=6)] = breakout
+            bars[t+timedelta(minutes=7)] = retest
+            first, second = run()
+            self.assertEqual(first["floor"],1000)
+            self.assertEqual(second["entry"],"09:23")
+            self.assertTrue(second["symbol"].endswith(side))
+            self.assertNotIn("floor",second)
+            self.assertEqual(run(),[first,second])
+
+    def test_independent_quotes_during_reentry(self):
+        t = datetime(2026,12,28,10,20,10)
+        ce = new_leg(25300,"CE",t.date(),130,"09:40",100,25300,25300,25200)
+        pe = new_leg(25200,"PE",t.date(),520,"09:55",80,25200,25300,25200)
+        ch = "nifty_floor_1k"
+        state = dict(high=25300,low=25200,pending={ch:"CE"},retests={},
+                     nifty_floor_1k=[dict(status="FLOOR",exit="10:02:05",floor=1000)],
+                     nifty_floor_2k=[ce])
+        state[EIGHT_LOTS] = [pe]
+        contracts = {(25300,"CE"):("call",65),(25200,"PE"):("put",65)}
+        with patch("src.notify.nifty_open.master", return_value=(t.date(),contracts)), \
+             patch("src.notify.nifty_open.quotes",return_value=[25299,120,72]), \
+             patch("src.notify.nifty_open.mc.now_ist",return_value=t), \
+             patch("src.notify.nifty_open.save") as save:
+            observe(state,t)
+        self.assertEqual((ce["mark"],pe["mark"]),(120,72))
+        self.assertEqual(len(save.call_args.args[2]),2)
+        self.assertEqual(state["retests"][ch+"/10:02:05"]["buy"],120)
+        self.assertNotIn("floor",state[ch][-1])
+        self.assertEqual(state["pending"],{})
 
     def test_reversal_and_restart(self):
         t = datetime(2026, 11, 11, 9, 15)

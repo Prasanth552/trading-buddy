@@ -2099,7 +2099,7 @@ function chooseNifty(mode){
   const names={nifty_all:'Original',nifty035:'Original · 0.35%',nifty_floor_1k:'₹1,000 Floor',nifty_floor_2k:'2 lots · ₹2,000 Floor',nifty_floor_4k_8lot:'8 lots · ₹4,000 Floor'};
   $('channelName').textContent='NIFTY 1m · '+names[series];
   $('niftyRule').textContent='Paper · Estimated net P&L · Today includes open trades · Totals use closed trades'+
-    (original?'':' · No range filter · '+(series==='nifty_floor_4k_8lot'?'₹4,000':'₹1,000')+' steps · Floor exit ends the day');
+    (original?'':' · No range filter · '+(series==='nifty_floor_4k_8lot'?'₹4,000':'₹1,000')+' steps · Floor resets each trade · Fresh breakout and retest required');
   for(const key of ['nifty_all','nifty_floor_1k','nifty_floor_2k','nifty_floor_4k_8lot']){
     $(key).classList.toggle('active',mode===key);
     $(key).setAttribute('aria-pressed',String(mode===key));
