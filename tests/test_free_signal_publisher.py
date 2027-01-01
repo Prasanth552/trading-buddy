@@ -24,6 +24,7 @@ class FreeSignalPublisherTests(unittest.TestCase):
         self.assertIn("Entry: ₹137.35", text)
         self.assertIn("SL: 25,138.80 (index)", text)
         self.assertIn("Target: ₹2,000 profit", text)
+        self.assertNotIn("Time:", text)
         self.assertNotIn("nifty_floor_2k", text)
 
     def test_nifty_floor_event_is_stable_until_floor_changes(self):
@@ -41,6 +42,8 @@ class FreeSignalPublisherTests(unittest.TestCase):
         self.assertTrue(text.startswith("Target hit\n"))
         self.assertIn("Target point:", text)
         self.assertIn("P&L:", text)
+        self.assertIn("Target point: ₹2,000 profit", text)
+        self.assertNotIn("Time:", text)
 
 
 if __name__ == "__main__":

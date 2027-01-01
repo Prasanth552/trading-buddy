@@ -142,21 +142,17 @@ def format_nifty_event(day: str, index: int, trade: dict[str, Any], event: str) 
     symbol = str(trade.get("symbol", "NIFTY"))
     entry = _money(trade.get("buy"))
     stop = _index(trade.get("stop"))
-    stamp = trade.get("entry", "")
     if event == "ENTRY":
         body = (f"{_header('NIFTY 1m')}"
                 f"{symbol}\nLots: {_lots(trade.get('qty'))}\nEntry: {entry}\nSL: {stop} (index)\n"
-                "Target: ₹2,000 profit\n"
-                f"Time: {stamp}")
+                "Target: ₹2,000 profit")
     elif event == "FLOOR":
         body = ("Target hit\n"
-                f"Target point: {_money(trade.get('floor'))} profit\n"
-                f"P&L: {_money(trade.get('net'))}\n"
-                f"Time: {trade.get('checked', stamp)}")
+                "Target point: ₹2,000 profit\n"
+                f"P&L: {_money(trade.get('net'))}")
     else:
         body = (f"Closed: {trade.get('status', 'CLOSED')}\n"
-                f"P&L: {_money(trade.get('net'))}\n"
-                f"Time: {trade.get('exit', trade.get('checked', stamp))}")
+                f"P&L: {_money(trade.get('net'))}")
     return body + _footer()
 
 
@@ -192,8 +188,7 @@ def _cepe_events() -> list[tuple[str, str, str]]:
         key = f"cepe:{trade['id']}"
         entry = (f"{_header('PECE')}"
                  f"{trade['symbol']}\nLots: {_lots(trade.get('qty'))}\nEntry: {_money(trade.get('price'))}\n"
-                 f"SL: {_money(trade.get('stop_price'))}\nTarget: ₹1,000 profit\n"
-                 f"Time: {trade.get('ts')}")
+                 f"SL: {_money(trade.get('stop_price'))}\nTarget: ₹1,000 profit")
         state = {k: trade.get(k) for k in ("symbol", "price", "stop_price", "ts")}
         out.append((key + ":entry", _hash(state), entry + _footer()))
         update_state = {k: trade.get(k) for k in ("status", "stop_price", "target_price")}
@@ -206,8 +201,7 @@ def _cepe_events() -> list[tuple[str, str, str]]:
             out.append((key + ":close", _hash(close_state),
                         f"{_header('PECE')}{trade['symbol']}\nClosed: {trade.get('status')}\n"
                         f"Exit: {_money(trade.get('exit_price'))}\n"
-                        f"P&L: {_money(trade.get('pnl'))}\n"
-                        f"Time: {trade.get('ts_exit') or _now()}" + _footer()))
+                        f"P&L: {_money(trade.get('pnl'))}" + _footer()))
     return out
 
 
