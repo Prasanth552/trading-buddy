@@ -47,11 +47,12 @@ SYMBOL_RE = re.compile(
 )
 NUMBER = r"(?:₹|RS\.?|INR\s*)?\d+(?:\.\d+)?"
 ENTRY_RE = re.compile(
-    rf"(?:ABOVE|BUY\s*(?:ABOVE)?|ENTRY|ENTER|AT|@)\s*[:=-]?\s*({NUMBER})"
+    rf"(?:ABOVE|LEVEL|NEAR|BUY\s+(?:ABOVE|LEVEL|NEAR|AT)|ENTRY\s*(?:PRICE)?|ENTER|AT|@)"
+    rf"\s*[:=-]?\s*({NUMBER})"
     rf"(?:\s*(?:-|TO|–|—)\s*({NUMBER}))?", re.I,
 )
-SL_RE = re.compile(rf"(?:S/?L|STOP\s*LOSS|STOPLOSS|STOP)\s*[:=-]?\s*({NUMBER})", re.I)
-TARGET_RE = re.compile(rf"(?:TARGETS?|TGTS?|TGT)\s*[:=-]?\s*((?:{NUMBER}\s*(?:-|/|,|\+|TO)?\s*)+)", re.I)
+SL_RE = re.compile(rf"(?:S/?L|STOP\s*LOSS|STOPLOSS|STOP)\s*[:=\-]{{0,2}}\s*({NUMBER})", re.I)
+TARGET_RE = re.compile(rf"(?:TARGETS?|TG(?:T|TS)?)\s*[:=\-]{{0,2}}\s*((?:{NUMBER}\s*(?:-|/|,|\+|TO)?\s*)+)", re.I)
 ACTION_RE = re.compile(r"\b(BUY|SELL|ABOVE|ENTRY|ENTER|CALL|PUT)\b", re.I)
 
 
@@ -69,6 +70,20 @@ def parse_targets(raw: str | None) -> list[float]:
     if not raw:
         return []
     return [n for n in (clean_number(x) for x in re.findall(NUMBER, raw)) if n is not None]
+
+
+def normalize_range(low: float | None, high: float | None) -> float | None:
+    """Expand shorthand ranges such as 240-45 to 240-245."""
+    if low is None or high is None or high >= low:
+        return high
+    high_text = str(int(high)) if float(high).is_integer() else str(high)
+    low_int = int(low)
+    digits = len(high_text.split(".", 1)[0])
+    base = (low_int // (10 ** digits)) * (10 ** digits)
+    candidate = base + int(high)
+    while candidate < low:
+        candidate += 10 ** digits
+    return float(candidate)
 
 
 def parse_signal(text: str) -> dict | None:
@@ -94,7 +109,7 @@ def parse_signal(text: str) -> dict | None:
     if not (em or slm or tm) or not has_action:
         return None
     low = clean_number(em.group(1)) if em else None
-    high = clean_number(em.group(2)) if em and em.group(2) else low
+    high = normalize_range(low, clean_number(em.group(2)) if em and em.group(2) else low)
     targets = parse_targets(tm.group(1)) if tm else []
     symbol = re.sub(r"\s+", "", sm.group(1).upper())
     if symbol == "MIDCAPNIFTY":
@@ -102,16 +117,29 @@ def parse_signal(text: str) -> dict | None:
     if symbol == "CRUDEOIL":
         symbol = "CRUDEOIL"
     pattern = "entry-range" if em and em.group(2) else "entry-single" if em else "sl/target-only"
-    if re.search(r"ABOVE", raw, re.I):
-        pattern += "+above"
-    if "@" in raw:
-        pattern += "+at"
+    entry_mode = None
+    if em:
+        if re.search(r"NEAR", raw, re.I):
+            entry_mode = "near"
+            pattern += "+near"
+        elif re.search(r"LEVEL", raw, re.I):
+            entry_mode = "level"
+            pattern += "+level"
+        elif re.search(r"ABOVE", raw, re.I):
+            entry_mode = "above"
+            pattern += "+above"
+        elif "@" in raw:
+            entry_mode = "at"
+            pattern += "+at"
+        else:
+            entry_mode = "at"
     return {
         "symbol": symbol,
         "strike": strike,
         "option_type": typ,
         "entry_low": low,
         "entry_high": high,
+        "entry_mode": entry_mode,
         "stop_loss": clean_number(slm.group(1)) if slm else None,
         "targets": targets,
         "pattern": pattern,
@@ -472,7 +500,24 @@ def write_report(out: Path, meta: dict, signals: list[dict], replay_rows: list[d
 
 async def main_async(args: argparse.Namespace) -> None:
     out = Path(args.output_dir).expanduser()
-    if args.reuse_export:
+    if args.reparse_from:
+        source = Path(args.reparse_from).expanduser()
+        out.mkdir(parents=True, exist_ok=True)
+        messages = [json.loads(line) for line in (source / "messages.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        signals = []
+        for row in messages:
+            parsed = parse_signal(row.get("text", ""))
+            if parsed:
+                signals.append({**row, **parsed})
+        meta = json.loads((source / "export_summary.json").read_text(encoding="utf-8"))
+        meta["signals"] = len(signals)
+        for channel in meta.get("channels", []):
+            channel_signals = [s for s in signals if s["channel_id"] == channel["id"]]
+            channel["signals"] = len(channel_signals)
+            channel["patterns"] = dict(Counter(s["pattern"] for s in channel_signals))
+        (out / "signals.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in signals) + "\n", encoding="utf-8")
+        (out / "export_summary.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    elif args.reuse_export:
         messages = []
         signals = [json.loads(line) for line in (out / "signals.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     else:
@@ -496,6 +541,7 @@ def main() -> None:
     p.add_argument("--channel-ids", default="")
     p.add_argument("--replay", action="store_true")
     p.add_argument("--reuse-export", action="store_true", help="reuse messages/signals already exported to output-dir")
+    p.add_argument("--reparse-from", default="", help="reparse an existing messages.jsonl export with the current regexes")
     p.add_argument("--fyers-client-id", default="VI9X1PBPCK-200")
     p.add_argument("--fyers-secret", default=os.getenv("FYERS_SECRET_KEY", ""))
     p.add_argument("--fyers-auth-code", default=os.getenv("FYERS_AUTH_CODE", ""))
