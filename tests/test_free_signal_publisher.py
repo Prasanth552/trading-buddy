@@ -36,6 +36,12 @@ class FreeSignalPublisherTests(unittest.TestCase):
         self.assertEqual(floor[0][0], floor2[0][0])
         self.assertEqual(floor[0][1], floor2[0][1])
 
+    def test_nifty_floor_reply_is_compact(self):
+        text = format_nifty_event("2027-01-01", 0, self.trade, "FLOOR")
+        self.assertTrue(text.startswith("Target hit\n"))
+        self.assertIn("Target point:", text)
+        self.assertIn("P&L:", text)
+
 
 if __name__ == "__main__":
     unittest.main()

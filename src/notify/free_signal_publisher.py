@@ -149,13 +149,12 @@ def format_nifty_event(day: str, index: int, trade: dict[str, Any], event: str) 
                 "Target: ₹2,000 profit\n"
                 f"Time: {stamp}")
     elif event == "FLOOR":
-        body = (f"{_header('NIFTY 1m')}"
-                f"{symbol}\nTarget hit: {_money(trade.get('floor'))} profit\n"
+        body = ("Target hit\n"
+                f"Target point: {_money(trade.get('floor'))} profit\n"
                 f"P&L: {_money(trade.get('net'))}\n"
                 f"Time: {trade.get('checked', stamp)}")
     else:
-        body = (f"{_header('NIFTY 1m')}"
-                f"{symbol}\nClosed: {trade.get('status', 'CLOSED')}\n"
+        body = (f"Closed: {trade.get('status', 'CLOSED')}\n"
                 f"P&L: {_money(trade.get('net'))}\n"
                 f"Time: {trade.get('exit', trade.get('checked', stamp))}")
     return body + _footer()
@@ -173,7 +172,7 @@ def _nifty_events(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
         if trade.get("floor"):
             state = {"floor": trade.get("floor")}
             out.append((base + ":floor:" + str(trade.get("floor")), _hash(state), format_nifty_event(day, index, trade, "FLOOR")))
-        if trade.get("status") and trade.get("status") != "OPEN":
+        if trade.get("status") and trade.get("status") not in ("OPEN", "FLOOR"):
             state = {k: trade.get(k) for k in ("status", "exit")}
             out.append((base + ":close", _hash(state), format_nifty_event(day, index, trade, "CLOSE")))
     return out
