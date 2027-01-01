@@ -1,0 +1,228 @@
+"""Public paper-signal publisher for Market Pulse - Free Practice Signal.
+
+This process only reads paper state and posts sanitized lifecycle messages. It
+does not place orders, modify trades, or reuse the CH3 listener's execution
+path. Telegram authentication uses the dedicated account-2 session.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+import config
+from src.storage import db
+from src.utils.logging import get_logger
+
+load_dotenv()
+log = get_logger("free_signal_publisher")
+IST = ZoneInfo(config.TIMEZONE)
+DISCLAIMER = (
+    "Research-based recommendation for informational purposes only. Markets are "
+    "subject to risks and there is no assurance of returns. Investors should make "
+    "decisions based on their own risk profile and objectives."
+)
+CHANNEL_TITLE = "Market Pulse - Free Practice Signal"
+POLL_SECONDS = float(os.getenv("FREE_SIGNAL_POLL_SECONDS", "2"))
+
+
+def _now() -> str:
+    return datetime.now(IST).strftime("%d %b %Y %H:%M:%S IST")
+
+
+def _money(value: Any) -> str:
+    try:
+        return f"₹{float(value):,.2f}"
+    except (TypeError, ValueError):
+        return "₹—"
+
+
+def _index(value: Any) -> str:
+    try:
+        return f"{float(value):,.2f}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _ensure_state_table() -> None:
+    with db.get_conn() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS free_signal_posts (
+                source_key TEXT PRIMARY KEY,
+                source_kind TEXT NOT NULL,
+                state_hash TEXT NOT NULL,
+                telegram_message_id INTEGER,
+                posted_at TEXT NOT NULL
+            )
+        """)
+
+
+def _hash(value: Any) -> str:
+    raw = json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _already_posted(source_key: str, state_hash: str) -> bool:
+    with db.get_conn() as conn:
+        row = conn.execute(
+            "SELECT state_hash FROM free_signal_posts WHERE source_key=?",
+            (source_key,),
+        ).fetchone()
+    return bool(row and row["state_hash"] == state_hash)
+
+
+def _record_post(source_key: str, source_kind: str, state_hash: str, message_id: int) -> None:
+    with db.get_conn() as conn:
+        conn.execute(
+            """INSERT INTO free_signal_posts
+               (source_key,source_kind,state_hash,telegram_message_id,posted_at)
+               VALUES (?,?,?,?,?)
+               ON CONFLICT(source_key) DO UPDATE SET
+                 state_hash=excluded.state_hash,
+                 telegram_message_id=excluded.telegram_message_id,
+                 posted_at=excluded.posted_at""",
+            (source_key, source_kind, state_hash, message_id, _now()),
+        )
+
+
+def _header(kind: str) -> str:
+    return f"🟢 FREE PAPER SIGNAL · {kind}\n\n"
+
+
+def _footer() -> str:
+    return f"\n\n⚠️ {DISCLAIMER}"
+
+
+def format_nifty_event(day: str, index: int, trade: dict[str, Any], event: str) -> str:
+    symbol = str(trade.get("symbol", "NIFTY"))
+    entry = _money(trade.get("buy"))
+    stop = _index(trade.get("stop"))
+    stamp = trade.get("entry", "")
+    if event == "ENTRY":
+        body = (f"{_header('NIFTY 1m')}"
+                f"{symbol}\nEntry premium: {entry}\nIndex SL: {stop}\n"
+                "Targets: Managed by the paper signal\n"
+                f"Time: {stamp}")
+    elif event == "FLOOR":
+        body = (f"{_header('NIFTY 1m')}"
+                f"{symbol}\nUpdate: Profit floor locked\n"
+                f"Current paper value: {_money(trade.get('mark'))}\n"
+                f"Time: {trade.get('checked', stamp)}")
+    else:
+        body = (f"{_header('NIFTY 1m')}"
+                f"{symbol}\nClosed: {trade.get('status', 'CLOSED')}\n"
+                f"Exit: {_money(trade.get('mark'))}\n"
+                f"Paper P&L: {_money(trade.get('net'))}\n"
+                f"Time: {trade.get('exit', trade.get('checked', stamp))}")
+    return body + _footer()
+
+
+def _nifty_events(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Return (source key, state hash, message) for approved NIFTY events."""
+    out: list[tuple[str, str, str]] = []
+    trades = payload.get("nifty_floor_2k") or []
+    day = str(payload.get("day") or datetime.now(IST).date())
+    for index, trade in enumerate(trades):
+        base = f"nifty:{day}:{index}"
+        entry_state = {k: trade.get(k) for k in ("symbol", "buy", "stop", "entry")}
+        out.append((base + ":entry", _hash(entry_state), format_nifty_event(day, index, trade, "ENTRY")))
+        if trade.get("floor"):
+            state = {"floor": trade.get("floor")}
+            out.append((base + ":floor:" + str(trade.get("floor")), _hash(state), format_nifty_event(day, index, trade, "FLOOR")))
+        if trade.get("status") and trade.get("status") != "OPEN":
+            state = {k: trade.get(k) for k in ("status", "exit")}
+            out.append((base + ":close", _hash(state), format_nifty_event(day, index, trade, "CLOSE")))
+    return out
+
+
+def _cepe_events() -> list[tuple[str, str, str]]:
+    out: list[tuple[str, str, str]] = []
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            """SELECT id,symbol,qty,price,status,exit_price,pnl,stop_price,target_price,ts,ts_exit
+               FROM trades WHERE channel='cepe' ORDER BY id"""
+        ).fetchall()
+    for row in rows:
+        trade = dict(row)
+        key = f"cepe:{trade['id']}"
+        entry = (f"{_header('PECE')}"
+                 f"{trade['symbol']}\nEntry: {_money(trade.get('price'))}\n"
+                 f"SL: {_money(trade.get('stop_price'))}\nTime: {trade.get('ts')}")
+        state = {k: trade.get(k) for k in ("symbol", "price", "stop_price", "ts")}
+        out.append((key + ":entry", _hash(state), entry + _footer()))
+        update_state = {k: trade.get(k) for k in ("status", "stop_price", "target_price")}
+        if trade.get("status") == "OPEN" and trade.get("stop_price"):
+            out.append((key + ":update", _hash(update_state),
+                        f"{_header('PECE')}{trade['symbol']}\nUpdate: Stop-loss / trail changed\n"
+                        f"SL: {_money(trade.get('stop_price'))}" + _footer()))
+        if trade.get("status") and trade.get("status") != "OPEN":
+            close_state = {k: trade.get(k) for k in ("status", "exit_price", "pnl", "ts_exit")}
+            out.append((key + ":close", _hash(close_state),
+                        f"{_header('PECE')}{trade['symbol']}\nClosed: {trade.get('status')}\n"
+                        f"Exit: {_money(trade.get('exit_price'))}\n"
+                        f"Paper P&L: {_money(trade.get('pnl'))}\n"
+                        f"Time: {trade.get('ts_exit') or _now()}" + _footer()))
+    return out
+
+
+async def _client():
+    from telethon import TelegramClient
+    api_id = int(os.environ.get("TELEGRAM_API_ID", "0"))
+    api_hash = os.environ.get("TELEGRAM_API_HASH", "")
+    session = os.environ.get("FREE_SIGNAL_TELEGRAM_SESSION", "data/telegram_vip.session")
+    expected = os.environ.get("FREE_SIGNAL_ACCOUNT_ID", "8903212575")
+    if not api_id or not api_hash:
+        raise RuntimeError("TELEGRAM_API_ID and TELEGRAM_API_HASH are required")
+    client = TelegramClient(session, api_id, api_hash)
+    await client.connect()
+    if not await client.is_user_authorized():
+        raise RuntimeError(f"Telegram session is not authorized: {session}")
+    me = await client.get_me()
+    if expected and str(me.id) != str(expected):
+        raise RuntimeError(f"Wrong Telegram account {me.id}, expected {expected}")
+    return client
+
+
+async def run() -> None:
+    _ensure_state_table()
+    destination = os.environ.get("FREE_SIGNAL_CHANNEL_ID")
+    if not destination:
+        raise RuntimeError("FREE_SIGNAL_CHANNEL_ID is required")
+    client = await _client()
+    entity = await client.get_entity(destination)
+    log.info("Free publisher connected as account %s to %s", os.environ.get("FREE_SIGNAL_ACCOUNT_ID", "8903212575"), destination)
+    try:
+        while True:
+            events: list[tuple[str, str, str]] = []
+            with db.get_conn() as conn:
+                row = conn.execute("SELECT day,payload FROM nifty_paper ORDER BY day DESC LIMIT 1").fetchone()
+            if row:
+                payload = json.loads(row["payload"])
+                payload["day"] = row["day"]
+                events.extend(_nifty_events(payload))
+            events.extend(_cepe_events())
+            for key, state_hash, text in events:
+                if _already_posted(key, state_hash):
+                    continue
+                message = await client.send_message(entity, text)
+                _record_post(key, "nifty" if key.startswith("nifty:") else "cepe", state_hash, message.id)
+                log.info("Posted %s as Telegram message %s", key, message.id)
+            await asyncio.sleep(POLL_SECONDS)
+    finally:
+        await client.disconnect()
+
+
+def main() -> None:
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    main()
