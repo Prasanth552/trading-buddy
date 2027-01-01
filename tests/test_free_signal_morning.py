@@ -8,7 +8,7 @@ class FreeSignalMorningTests(unittest.TestCase):
         text = format_morning_message("2026-12-31")
         self.assertIn("GOOD MORNING", text)
         self.assertIn("avoid overtrading", text.lower())
-        self.assertIn("Research-based recommendation", text)
+        self.assertNotIn("Research-based recommendation", text)
 
 
 if __name__ == "__main__":

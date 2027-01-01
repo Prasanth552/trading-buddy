@@ -38,7 +38,7 @@ async def main(day: str) -> None:
         int(os.environ["FREE_SIGNAL_CHANNEL_ACCESS_HASH"]),
     )
     for key, _, text in events:
-        message = await client.send_message(peer, f"📘 HISTORICAL DEMO · {day}\n\n{text}")
+        message = await client.send_message(peer, text)
         print(f"posted {key} as {message.id}")
     await client.disconnect()
 

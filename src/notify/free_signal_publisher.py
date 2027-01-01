@@ -100,11 +100,11 @@ def _record_post(source_key: str, source_kind: str, state_hash: str, message_id:
 
 
 def _header(kind: str) -> str:
-    return f"🟢 FREE PAPER SIGNAL · {kind}\n\n"
+    return "FREE PAPER SIGNAL\n\n"
 
 
 def _footer() -> str:
-    return f"\n\n⚠️ {DISCLAIMER}"
+    return ""
 
 
 def format_morning_message(day: str) -> str:
@@ -122,8 +122,8 @@ def format_nifty_event(day: str, index: int, trade: dict[str, Any], event: str) 
     stamp = trade.get("entry", "")
     if event == "ENTRY":
         body = (f"{_header('NIFTY 1m')}"
-                f"{symbol}\nEntry premium: {entry}\nIndex SL: {stop}\n"
-                "Targets: Managed by the paper signal\n"
+                f"{symbol}\nEntry: {entry}\nSL: {stop} (index)\n"
+                "Targets: Managed by paper trailing\n"
                 f"Time: {stamp}")
     elif event == "FLOOR":
         body = (f"{_header('NIFTY 1m')}"
@@ -171,7 +171,8 @@ def _cepe_events() -> list[tuple[str, str, str]]:
         key = f"cepe:{trade['id']}"
         entry = (f"{_header('PECE')}"
                  f"{trade['symbol']}\nEntry: {_money(trade.get('price'))}\n"
-                 f"SL: {_money(trade.get('stop_price'))}\nTime: {trade.get('ts')}")
+                 f"SL: {_money(trade.get('stop_price'))}\nTargets: Managed by paper trailing\n"
+                 f"Time: {trade.get('ts')}")
         state = {k: trade.get(k) for k in ("symbol", "price", "stop_price", "ts")}
         out.append((key + ":entry", _hash(state), entry + _footer()))
         update_state = {k: trade.get(k) for k in ("status", "stop_price", "target_price")}
