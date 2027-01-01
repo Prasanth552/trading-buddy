@@ -22,7 +22,7 @@ class FreeSignalPublisherTests(unittest.TestCase):
         self.assertIn("FREE PAPER SIGNAL", text)
         self.assertIn("Lots: 2", text)
         self.assertIn("Entry: ₹137.35", text)
-        self.assertIn("SL: 25,138.80 (index)", text)
+        self.assertIn("Stop-loss trigger: NIFTY below 25,138.80", text)
         self.assertIn("Target: ₹2,000 profit", text)
         self.assertNotIn("Time:", text)
         self.assertNotIn("nifty_floor_2k", text)

@@ -144,7 +144,8 @@ def format_nifty_event(day: str, index: int, trade: dict[str, Any], event: str) 
     stop = _index(trade.get("stop"))
     if event == "ENTRY":
         body = (f"{_header('NIFTY 1m')}"
-                f"{symbol}\nLots: {_lots(trade.get('qty'))}\nEntry: {entry}\nSL: {stop} (index)\n"
+                f"{symbol}\nLots: {_lots(trade.get('qty'))}\nEntry: {entry}\n"
+                f"Stop-loss trigger: NIFTY below {stop}\n"
                 "Target: ₹2,000 profit")
     elif event == "FLOOR":
         body = ("Target hit\n"
