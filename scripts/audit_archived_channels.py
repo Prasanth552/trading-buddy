@@ -31,6 +31,9 @@ from telethon.tl.types import Channel
 IST = ZoneInfo("Asia/Kolkata")
 UTC = timezone.utc
 MONTH_CODE = "123456789OND"
+MONTHS = {name.lower(): i for i, name in enumerate(
+    ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"), 1
+)}
 INDEXES = {"NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY"}
 
 CONTRACT_RE = re.compile(
@@ -193,31 +196,54 @@ def exchange_fyers(args: argparse.Namespace) -> str:
     return token
 
 
-def fyers_symbols(symbol: str, strike: int, typ: str, day: date) -> list[str]:
+def expiry_hint(text: str, day: date) -> date | None:
+    lower = text.lower()
+    if "tomorrow" in lower:
+        return day + timedelta(days=1)
+    names = "|".join(MONTHS)
+    m = re.search(r"\b(\d{1,2})\s*(?:st|nd|rd|th)?\s*(" + names + r")\b", lower)
+    if not m:
+        return None
+    year = day.year
+    month = MONTHS[m.group(2)]
+    if month < day.month - 6:
+        year += 1
+    elif month > day.month + 6:
+        year -= 1
+    try:
+        return date(year, month, int(m.group(1)))
+    except ValueError:
+        return None
+
+
+def fyers_symbols(symbol: str, strike: int, typ: str, day: date, hinted_expiry: date | None = None) -> list[str]:
     if symbol not in INDEXES:
         return []
     exchange = "BSE" if symbol == "SENSEX" else "NSE"
     out = []
-    # Try weekly encodings for the next 45 days, then monthly encoding. FYERS
-    # returns an empty candle set for wrong expiry, so this is deterministic.
-    for offset in range(0, 46):
-        exp = day + timedelta(days=offset)
-        if exp.weekday() not in {1, 2, 3}:
-            continue
+    expiry_weekday = {"NIFTY": 1, "BANKNIFTY": 2, "SENSEX": 3}.get(symbol, 3)
+    # The nearest weekly expiry is overwhelmingly the contract used by free
+    # intraday calls.  Try that expiry and the next three weekly expiries,
+    # followed by the monthly encoding. This keeps the FYERS audit bounded.
+    first = hinted_expiry or (day + timedelta(days=(expiry_weekday - day.weekday()) % 7))
+    if first < day:
+        first += timedelta(days=7)
+    for n in range(4):
+        exp = first + timedelta(days=7 * n)
         code = f"{exp:%y}{MONTH_CODE[exp.month - 1]}{exp:%d}"
         out.append(f"{exchange}:{symbol}{code}{strike}{typ}")
-    for offset in range(0, 46):
-        exp = day + timedelta(days=offset)
-        if exp.day == 1 or exp.day >= 28:
-            out.append(f"{exchange}:{symbol}{exp:%y%b}{strike}{typ}".upper())
+    out.append(f"{exchange}:{symbol}{first:%y%b}{strike}{typ}".upper())
     return list(dict.fromkeys(out))
 
 
 def fetch_candles(symbol: str, day: date, client: str, token: str, cache: Path) -> tuple[str | None, list[list]]:
     key = f"{day.isoformat()}-{symbol.replace(':', '_')}-5s.json"
     path = cache / key
+    miss = cache / (key + ".miss")
     if path.exists():
         return symbol, json.loads(path.read_text())
+    if miss.exists():
+        return None, []
     r = requests.get("https://api-t1.fyers.in/data/history",
                      headers={"Authorization": f"{client}:{token}"},
                      params={"symbol": symbol, "resolution": "5S", "date_format": 1,
@@ -228,6 +254,8 @@ def fetch_candles(symbol: str, day: date, client: str, token: str, cache: Path) 
         return None, []
     raw = data.get("candles") or []
     if not raw:
+        cache.mkdir(parents=True, exist_ok=True)
+        miss.touch()
         return None, []
     dedup = {row[0]: row for row in raw}
     rows = sorted(dedup.values(), key=lambda x: x[0])
@@ -297,7 +325,8 @@ def run_replay(signals: list[dict], args: argparse.Namespace, out: Path) -> list
     for i, sig in enumerate(unique.values(), 1):
         day = date.fromisoformat(sig["ts"][:10])
         found = None
-        for fsym in fyers_symbols(sig["symbol"], int(sig["strike"]), sig["option_type"], day):
+        hint = expiry_hint(sig.get("text_normalized", ""), day)
+        for fsym in fyers_symbols(sig["symbol"], int(sig["strike"]), sig["option_type"], day, hint):
             fsym, bars = fetch_candles(fsym, day, client, token, cache)
             if bars:
                 found = (fsym, bars)
