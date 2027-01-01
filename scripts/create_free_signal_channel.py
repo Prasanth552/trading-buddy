@@ -10,7 +10,7 @@ from telethon.tl.functions.channels import CreateChannelRequest
 
 load_dotenv()
 
-TITLE = "Market pulse to Greens - Free Nifty Practice Signals"
+TITLE = "GREENS - Free Nifty Practice Signals"
 ABOUT = "Free paper market practice updates. No strategy details are published."
 DISCLAIMER = (
     "Research-based recommendation for informational purposes only. Markets are subject to risks and "

@@ -30,7 +30,7 @@ DISCLAIMER = (
     "subject to risks and there is no assurance of returns. Investors should make "
     "decisions based on their own risk profile and objectives."
 )
-CHANNEL_TITLE = "Market pulse to Greens - Free Nifty Practice Signals"
+CHANNEL_TITLE = "GREENS - Free Nifty Practice Signals"
 POLL_SECONDS = float(os.getenv("FREE_SIGNAL_POLL_SECONDS", "2"))
 MORNING_QUOTES = (
     "Discipline protects capital. Patience protects decisions. Avoid overtrading.",
