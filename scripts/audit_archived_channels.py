@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Audit archived Telegram signal channels and replay resolvable index options.
+
+This is read-only.  It exports the last N days of archived channel messages,
+extracts signals with transparent regex fields, and (when FYERS credentials are
+provided) checks each unique index-option contract against 5-second candles.
+
+Run on the VM with the account-9087355125 Telegram session copied to a temporary
+path.  No broker orders or Telegram messages are sent.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import hashlib
+import json
+import os
+import re
+import time
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
+
+import requests
+from telethon import TelegramClient
+from telethon.tl.types import Channel
+
+IST = ZoneInfo("Asia/Kolkata")
+UTC = timezone.utc
+MONTH_CODE = "123456789OND"
+INDEXES = {"NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY"}
+
+CONTRACT_RE = re.compile(
+    r"(?P<strike>\d{4,6})\s*(?P<otype>CE|PE|CALL|PUT)\b|"
+    r"\b(?P<otype2>CE|PE|CALL|PUT)\s*(?P<strike2>\d{4,6})",
+    re.I,
+)
+SYMBOL_RE = re.compile(
+    r"\b(BANK\s*NIFTY|BANKNIFTY|NIFTY|SENSEX|FINNIFTY|MIDCAP\s*NIFTY|"
+    r"MIDCPNIFTY|CRUDE\s*OIL|CRUDEOIL|GOLD|SILVER)\b", re.I,
+)
+NUMBER = r"(?:₹|RS\.?|INR\s*)?\d+(?:\.\d+)?"
+ENTRY_RE = re.compile(
+    rf"(?:ABOVE|BUY\s*(?:ABOVE)?|ENTRY|ENTER|AT|@)\s*[:=-]?\s*({NUMBER})"
+    rf"(?:\s*(?:-|TO|–|—)\s*({NUMBER}))?", re.I,
+)
+SL_RE = re.compile(rf"(?:S/?L|STOP\s*LOSS|STOPLOSS|STOP)\s*[:=-]?\s*({NUMBER})", re.I)
+TARGET_RE = re.compile(rf"(?:TARGETS?|TGTS?|TGT)\s*[:=-]?\s*((?:{NUMBER}\s*(?:-|/|,|\+|TO)?\s*)+)", re.I)
+ACTION_RE = re.compile(r"\b(BUY|SELL|ABOVE|ENTRY|ENTER|CALL|PUT)\b", re.I)
+
+
+def clean_number(value: str | None) -> float | None:
+    if not value:
+        return None
+    value = re.sub(r"[^0-9.]", "", value)
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def parse_targets(raw: str | None) -> list[float]:
+    if not raw:
+        return []
+    return [n for n in (clean_number(x) for x in re.findall(NUMBER, raw)) if n is not None]
+
+
+def parse_signal(text: str) -> dict | None:
+    """Extract signal fields without pretending follow-up price-only posts are signals."""
+    raw = re.sub(r"\s+", " ", text or "").strip()
+    if not raw:
+        return None
+    sm = SYMBOL_RE.search(raw)
+    cm = CONTRACT_RE.search(raw)
+    if not sm or not cm:
+        return None
+    strike = clean_number(cm.group("strike") or cm.group("strike2"))
+    typ = (cm.group("otype") or cm.group("otype2") or "").upper()
+    typ = {"CALL": "CE", "PUT": "PE"}.get(typ, typ)
+    if strike is None or typ not in {"CE", "PE"}:
+        return None
+    em = ENTRY_RE.search(raw)
+    slm = SL_RE.search(raw)
+    tm = TARGET_RE.search(raw)
+    has_action = bool(ACTION_RE.search(raw))
+    # Require an entry/SL/target context.  A bare "NIFTY 25000 CE" watchlist
+    # post is context, not an executable signal.
+    if not (em or slm or tm) or not has_action:
+        return None
+    low = clean_number(em.group(1)) if em else None
+    high = clean_number(em.group(2)) if em and em.group(2) else low
+    targets = parse_targets(tm.group(1)) if tm else []
+    symbol = re.sub(r"\s+", "", sm.group(1).upper())
+    if symbol == "MIDCAPNIFTY":
+        symbol = "MIDCPNIFTY"
+    if symbol == "CRUDEOIL":
+        symbol = "CRUDEOIL"
+    pattern = "entry-range" if em and em.group(2) else "entry-single" if em else "sl/target-only"
+    if re.search(r"ABOVE", raw, re.I):
+        pattern += "+above"
+    if "@" in raw:
+        pattern += "+at"
+    return {
+        "symbol": symbol,
+        "strike": strike,
+        "option_type": typ,
+        "entry_low": low,
+        "entry_high": high,
+        "stop_loss": clean_number(slm.group(1)) if slm else None,
+        "targets": targets,
+        "pattern": pattern,
+        "text_normalized": raw,
+    }
+
+
+def slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")[:80] or "channel"
+
+
+async def export_messages(args: argparse.Namespace, out: Path) -> tuple[list[dict], list[dict]]:
+    out.mkdir(parents=True, exist_ok=True)
+    client = TelegramClient(args.session, args.api_id, args.api_hash)
+    await client.connect()
+    if not await client.is_user_authorized():
+        raise RuntimeError("Telegram session is not authorized")
+    me = await client.get_me()
+    end = datetime.now(IST)
+    start = end - timedelta(days=args.days)
+    channels = []
+    async for dialog in client.iter_dialogs():
+        if isinstance(dialog.entity, Channel) and getattr(dialog, "folder_id", None) == 1:
+            channels.append(dialog)
+    if args.channel_ids:
+        wanted = {int(x) for x in args.channel_ids.split(",") if x.strip()}
+        channels = [d for d in channels if d.id in wanted]
+    all_messages: list[dict] = []
+    signals: list[dict] = []
+    channel_rows = []
+    for dialog in channels:
+        channel = {"id": dialog.id, "name": dialog.name, "username": getattr(dialog.entity, "username", None)}
+        messages = []
+        async for message in client.iter_messages(dialog.entity):
+            dt = message.date.astimezone(IST)
+            if dt < start:
+                break
+            text = message.message or ""
+            row = {"channel_id": dialog.id, "channel_name": dialog.name, "message_id": message.id,
+                   "ts": dt.isoformat(timespec="seconds"), "text": text,
+                   "reply_to": getattr(message.reply_to, "reply_to_msg_id", None),
+                   "views": message.views, "forwards": message.forwards}
+            messages.append(row)
+            all_messages.append(row)
+            parsed = parse_signal(text)
+            if parsed:
+                sig = {**row, **parsed}
+                signals.append(sig)
+        path = out / f"{slug(dialog.name)}-messages.jsonl"
+        with path.open("w", encoding="utf-8") as fh:
+            for row in reversed(messages):
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        pattern_counts = Counter(x["pattern"] for x in signals if x["channel_id"] == dialog.id)
+        channel_rows.append({**channel, "messages": len(messages),
+                             "signals": sum(1 for x in signals if x["channel_id"] == dialog.id),
+                             "patterns": dict(pattern_counts)})
+    (out / "messages.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in all_messages) + "\n", encoding="utf-8")
+    (out / "signals.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in signals) + "\n", encoding="utf-8")
+    meta = {"account_id": me.id, "phone": me.phone, "window_start": start.isoformat(), "window_end": end.isoformat(),
+            "channels": channel_rows, "messages": len(all_messages), "signals": len(signals)}
+    (out / "export_summary.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    await client.disconnect()
+    return all_messages, signals
+
+
+def exchange_fyers(args: argparse.Namespace) -> str:
+    if args.fyers_access_token:
+        return args.fyers_access_token
+    code = args.fyers_auth_code or os.getenv("FYERS_AUTH_CODE")
+    secret = args.fyers_secret or os.getenv("FYERS_SECRET_KEY")
+    if not code or not secret:
+        return ""
+    if "?" in code:
+        code = parse_qs(urlparse(code).query).get("auth_code", [code])[0]
+    digest = hashlib.sha256(f"{args.fyers_client_id}:{secret}".encode()).hexdigest()
+    r = requests.post("https://api-t1.fyers.in/api/v3/validate-authcode",
+                      json={"grant_type": "authorization_code", "appIdHash": digest, "code": code}, timeout=20)
+    payload = r.json()
+    token = payload.get("access_token")
+    if not token:
+        raise RuntimeError(f"FYERS auth failed: {payload.get('code')} {payload.get('message')}")
+    return token
+
+
+def fyers_symbols(symbol: str, strike: int, typ: str, day: date) -> list[str]:
+    if symbol not in INDEXES:
+        return []
+    exchange = "BSE" if symbol == "SENSEX" else "NSE"
+    out = []
+    # Try weekly encodings for the next 45 days, then monthly encoding. FYERS
+    # returns an empty candle set for wrong expiry, so this is deterministic.
+    for offset in range(0, 46):
+        exp = day + timedelta(days=offset)
+        if exp.weekday() not in {1, 2, 3}:
+            continue
+        code = f"{exp:%y}{MONTH_CODE[exp.month - 1]}{exp:%d}"
+        out.append(f"{exchange}:{symbol}{code}{strike}{typ}")
+    for offset in range(0, 46):
+        exp = day + timedelta(days=offset)
+        if exp.day == 1 or exp.day >= 28:
+            out.append(f"{exchange}:{symbol}{exp:%y%b}{strike}{typ}".upper())
+    return list(dict.fromkeys(out))
+
+
+def fetch_candles(symbol: str, day: date, client: str, token: str, cache: Path) -> tuple[str | None, list[list]]:
+    key = f"{day.isoformat()}-{symbol.replace(':', '_')}-5s.json"
+    path = cache / key
+    if path.exists():
+        return symbol, json.loads(path.read_text())
+    r = requests.get("https://api-t1.fyers.in/data/history",
+                     headers={"Authorization": f"{client}:{token}"},
+                     params={"symbol": symbol, "resolution": "5S", "date_format": 1,
+                             "range_from": str(day), "range_to": str(day), "cont_flag": 0}, timeout=30)
+    try:
+        data = r.json()
+    except Exception:
+        return None, []
+    raw = data.get("candles") or []
+    if not raw:
+        return None, []
+    dedup = {row[0]: row for row in raw}
+    rows = sorted(dedup.values(), key=lambda x: x[0])
+    cache.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    return symbol, rows
+
+
+def replay(signal: dict, bars: list[list]) -> dict:
+    entry = signal.get("entry_low")
+    stop = signal.get("stop_loss")
+    targets = signal.get("targets") or []
+    if not bars or entry is None:
+        return {"outcome": "no-data"}
+    start_ts = datetime.fromisoformat(signal["ts"]).timestamp()
+    rows = [x for x in bars if x[0] >= start_ts]
+    if not rows:
+        return {"outcome": "no-bars-after-signal"}
+    triggered = None
+    for row in rows:
+        if row[2] >= entry:
+            triggered = row
+            break
+    if triggered is None:
+        return {"outcome": "not-triggered", "max_high": max(x[2] for x in rows)}
+    entry_ts = triggered[0]
+    after = [x for x in rows if x[0] >= entry_ts]
+    max_high = max(x[2] for x in after)
+    first_target = targets[0] if targets else None
+    stop_ts = target_ts = None
+    ambiguous = False
+    for row in after:
+        hi, lo = row[2], row[3]
+        hit_t = first_target is not None and hi >= first_target
+        hit_s = stop is not None and lo <= stop
+        if hit_t and hit_s:
+            ambiguous = True
+        if target_ts is None and hit_t:
+            target_ts = row[0]
+        if stop_ts is None and hit_s:
+            stop_ts = row[0]
+        if target_ts is not None or stop_ts is not None:
+            break
+    if target_ts is not None and (stop_ts is None or target_ts <= stop_ts):
+        outcome = "target-first" if not ambiguous else "same-bar-ambiguous"
+    elif stop_ts is not None:
+        outcome = "stop-first"
+    else:
+        outcome = "open-at-eod"
+    return {"outcome": outcome, "trigger_ts": datetime.fromtimestamp(triggered[0], IST).isoformat(timespec="seconds"),
+            "trigger_price": entry, "max_high": max_high, "first_target": first_target,
+            "bars_after": len(after), "ambiguous": ambiguous}
+
+
+def run_replay(signals: list[dict], args: argparse.Namespace, out: Path) -> list[dict]:
+    token = exchange_fyers(args)
+    if not token:
+        return []
+    client = args.fyers_client_id
+    cache = out / "fyers_cache"
+    unique = {}
+    for sig in signals:
+        if sig["symbol"] in INDEXES and sig.get("entry_low") is not None:
+            key = (sig["channel_id"], sig["message_id"], sig["symbol"], int(sig["strike"]), sig["option_type"], sig["ts"][:10])
+            unique[key] = sig
+    results = []
+    for i, sig in enumerate(unique.values(), 1):
+        day = date.fromisoformat(sig["ts"][:10])
+        found = None
+        for fsym in fyers_symbols(sig["symbol"], int(sig["strike"]), sig["option_type"], day):
+            fsym, bars = fetch_candles(fsym, day, client, token, cache)
+            if bars:
+                found = (fsym, bars)
+                break
+            time.sleep(0.03)
+        result = {"channel_id": sig["channel_id"], "channel_name": sig["channel_name"], "message_id": sig["message_id"],
+                  "ts": sig["ts"], "signal": f"{sig['symbol']} {int(sig['strike'])} {sig['option_type']}",
+                  "entry_low": sig.get("entry_low"), "stop_loss": sig.get("stop_loss"), "targets": sig.get("targets", [])}
+        if found:
+            result["fyers_symbol"] = found[0]
+            result.update(replay(sig, found[1]))
+        else:
+            result["outcome"] = "contract-unresolved"
+        results.append(result)
+        if i % 25 == 0:
+            print(f"FYERS replay {i}/{len(unique)}", flush=True)
+    (out / "candle_replay.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    return results
+
+
+def write_report(out: Path, meta: dict, signals: list[dict], replay_rows: list[dict]) -> None:
+    by_channel = defaultdict(list)
+    for s in signals:
+        by_channel[s["channel_id"]].append(s)
+    replay_by = defaultdict(list)
+    for row in replay_rows:
+        replay_by[row["channel_id"]].append(row)
+    lines = ["# Archived Telegram Signal Audit", "", f"Window: `{meta['window_start']}` to `{meta['window_end']}` (IST)",
+             f"Account: `{meta['account_id']}`", "", "## Channel summary", "", "| Channel | Messages | Parsed signals | Candle rows | Target-first | Stop-first | Not triggered | Unresolved |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for ch in meta["channels"]:
+        rows = replay_by[ch["id"]]
+        counts = Counter(r.get("outcome") for r in rows)
+        lines.append(f"| {ch['name']} (`{ch['id']}`) | {ch['messages']} | {ch['signals']} | {len(rows)} | {counts['target-first']} | {counts['stop-first']} | {counts['not-triggered']} | {counts['contract-unresolved']} |")
+    lines += ["", "## Parsing notes", "", "Signals are counted only when a message contains an index/commodity symbol, a strike plus CE/PE, an action word, and at least one entry/SL/target field. Price-only follow-ups are excluded.", "", "## Regex patterns", ""]
+    patterns = Counter(s["pattern"] for s in signals)
+    for p, n in patterns.most_common():
+        lines.append(f"- `{p}`: {n}")
+    lines += ["", "## Candle methodology", "", "For resolvable index options, FYERS 5-second bars are queried using candidate weekly/monthly contract encodings. Trigger is the first bar high at or above entry-low after the Telegram timestamp. Stop/target ordering is reported with same-bar ambiguity called out. `contract-unresolved` means FYERS did not return a candle series for any generated expiry; it is not a win or loss.", "", "## Examples"]
+    for ch in meta["channels"]:
+        examples = by_channel[ch["id"]][:3]
+        if examples:
+            lines += [f"", f"### {ch['name']}"]
+            for s in examples:
+                lines.append(f"- `{s['ts']}` `{s['symbol']} {int(s['strike'])} {s['option_type']}` entry `{s.get('entry_low')}` SL `{s.get('stop_loss')}` targets `{s.get('targets')}` — {s['text_normalized'][:180]}")
+    (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+async def main_async(args: argparse.Namespace) -> None:
+    out = Path(args.output_dir).expanduser()
+    messages, signals = await export_messages(args, out)
+    meta = json.loads((out / "export_summary.json").read_text())
+    replay_rows = run_replay(signals, args, out) if args.replay else []
+    if replay_rows:
+        meta["replay_rows"] = len(replay_rows)
+        (out / "export_summary.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_report(out, meta, signals, replay_rows)
+    print(json.dumps({"output": str(out), "messages": len(messages), "signals": len(signals), "replay_rows": len(replay_rows)}, indent=2))
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--session", required=True)
+    p.add_argument("--api-id", type=int, required=True)
+    p.add_argument("--api-hash", required=True)
+    p.add_argument("--days", type=int, default=45)
+    p.add_argument("--output-dir", required=True)
+    p.add_argument("--channel-ids", default="")
+    p.add_argument("--replay", action="store_true")
+    p.add_argument("--fyers-client-id", default="VI9X1PBPCK-200")
+    p.add_argument("--fyers-secret", default=os.getenv("FYERS_SECRET_KEY", ""))
+    p.add_argument("--fyers-auth-code", default=os.getenv("FYERS_AUTH_CODE", ""))
+    p.add_argument("--fyers-access-token", default=os.getenv("FYERS_ACCESS_TOKEN", ""))
+    args = p.parse_args()
+    asyncio.run(main_async(args))
+
+
+if __name__ == "__main__":
+    main()
