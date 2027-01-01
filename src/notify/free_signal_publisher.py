@@ -203,7 +203,12 @@ async def run() -> None:
     if not destination:
         raise RuntimeError("FREE_SIGNAL_CHANNEL_ID is required")
     client = await _client()
-    entity = await client.get_entity(destination)
+    access_hash = os.environ.get("FREE_SIGNAL_CHANNEL_ACCESS_HASH", "")
+    if access_hash and str(destination).startswith("-100"):
+        from telethon.tl.types import InputPeerChannel
+        entity = InputPeerChannel(int(str(destination)[4:]), int(access_hash))
+    else:
+        entity = await client.get_entity(destination)
     log.info("Free publisher connected to %s using Telegram account phone suffix %s", destination, os.environ.get("FREE_SIGNAL_ACCOUNT_PHONE", "8903212575"))
     try:
         while True:
