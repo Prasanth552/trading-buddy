@@ -64,3 +64,21 @@ assert.match($('channelName').textContent,/2 lots/);
 assert.match($('ow').innerHTML,/130/);
 ctx.rO([{...leg,id:1,price:100}]);
 assert.match($('ow').innerHTML,/Close Position/);
+assert.match(page,/id=nifty_floor_2k_sl85 onclick="chooseNifty\('nifty_floor_2k_sl85'\)"/);
+ctx.chooseNifty('nifty_floor_2k_sl85');
+assert.equal(ctx.AT.length,0);
+assert.match($('niftyNotice').textContent,/No paper data/);
+ctx.niftyData.days[0].nifty_floor_2k_sl85=[
+  {...leg,qty:130,range85:true,stop:24915,status:'RANGE_SL',exit:'09:45:05',exit_index:24914.5,net:-3500,gross:-3430},
+  {...leg,qty:130,range85:true,stop:24985,floor:2000,symbol:'NIFTY 24900 PE',entry:'10:00'}
+];
+ctx.chooseNifty('nifty_floor_2k_sl85');
+assert.match($('channelName').textContent,/2 lots · ₹2,000 Floor · 85% SL/);
+assert.match($('niftyRule').textContent,/5s closes/);
+assert.match($('ow').innerHTML,/85% Index SL.*24985/);
+assert.match($('ow').innerHTML,/₹2,000/);
+assert.match($('hw').innerHTML,/85% Range SL.*24914.5/);
+assert.equal(ctx.snapshots.get('nifty').stats.total_pnl,-3500);
+ctx.chooseNifty('nifty_floor_2k');
+assert.equal(ctx.snapshots.get('nifty').stats.total_pnl,0);
+assert.doesNotMatch($('niftyRule').textContent,/85%/);

@@ -1544,6 +1544,7 @@ body{font-family:var(--sn);background:var(--bg);color:var(--tx);padding:0;
     <button class=subtab id=nifty_floor_1k onclick="chooseNifty('nifty_floor_1k')">₹1,000 Floor</button>
     <button class=subtab id=nifty_floor_2k onclick="chooseNifty('nifty_floor_2k')">2 lots · ₹2,000 Floor</button>
     <button class=subtab id=nifty_floor_4k_8lot onclick="chooseNifty('nifty_floor_4k_8lot')">8 lots · ₹4,000 Floor</button>
+    <button class=subtab id=nifty_floor_2k_sl85 onclick="chooseNifty('nifty_floor_2k_sl85')">2 lots · ₹2,000 Floor · 85% SL</button>
   </div>
   <label id=niftyFilterLabel><input type=checkbox id=niftyFilter onchange="chooseNifty('nifty_all')"> Apply 0.35% opening range filter</label>
   <p id=niftyRule></p>
@@ -1973,7 +1974,7 @@ function rO(T){
       '<div class=pos-row>'+
         '<span class=pos-tag>Entry <b>'+t.price+'</b></span>'+
         '<span class=pos-tag>CMP <b class="ltp-val" data-v="'+(cmp||0)+'">'+cmpStr+'</b></span>'+
-        '<span class=pos-tag>'+(t.nifty?'Index SL':'SL')+' <b>'+t.stop_price+'</b></span>'+
+        '<span class=pos-tag>'+(t.range85?'85% Index SL':t.nifty?'Index SL':'SL')+' <b>'+t.stop_price+'</b></span>'+
         (t.nifty?'<span class=pos-tag>Floor <b>'+t.floorLabel+'</b></span>':'<span class=pos-tag>TGT <b>'+(t.target_price||'-')+'</b></span>')+
         '<span class=pos-tag>Qty <b>'+t.qty+'</b></span>'+
       '</div>'+
@@ -1988,6 +1989,7 @@ function exitLabel(s){
   const sl=s.toLowerCase();
   if(sl.includes('target'))return{t:'Target Hit',c:'tgt'};
   if(sl.includes('profit_floor')||sl.includes('floor'))return{t:'Profit Floor',c:'floor'};
+  if(sl==='range_sl')return{t:'85% Range SL',c:'sl'};
   if(sl.includes('sl_hit')||sl.includes('stop'))return{t:'SL Hit',c:'sl'};
   if(sl.includes('max_loss'))return{t:'Max Loss',c:'sl'};
   if(sl.includes('eod')||sl.includes('square'))return{t:'EOD',c:'eod'};
@@ -2034,14 +2036,14 @@ function rH(T){
           '<div class=tc-item>Entry <b>'+entryP+'</b></div>'+
           '<div class=tc-item>Exit <b>'+exitP+'</b></div>'+
           '<div class=tc-item>Duration <b>'+dur(t.ts,t.exit_ts)+'</b></div>'+
-          '<div class=tc-item>'+(t.nifty?'Index SL':'SL')+' <b>'+slP+'</b></div>'+
+          '<div class=tc-item>'+(t.range85?'85% Index SL':t.nifty?'Index SL':'SL')+' <b>'+slP+'</b></div>'+
           '<div class=tc-item>'+(t.nifty?'Floor <b>'+t.floorLabel:'TGT <b>'+tgtP)+'</b></div>'+
           '<div class=tc-item>Qty <b>'+t.qty+'</b></div>'+
           '<div class=tc-item>Charges <b>'+ch+'</b></div>'+
           '<div class=tc-item>Net P&L <b class="'+pc(netPnl)+'">'+inr(netPnl)+'</b></div>'+
           (t.nifty?'<div class=tc-item>Expiry <b>'+t.expiry+'</b></div>':'<div class=tc-item>Broker <b style="font-size:9px;word-break:break-all">'+(t.broker_key||'-')+'</b></div>')+
         '</div>'+
-        '<div class="tc-reason '+ex.c+'">'+ex.t+(t.nifty?' · '+(t.source||'Legacy entry')+' · '+t.entry+' → '+t.exit+' IST':'')+'</div>'+
+        '<div class="tc-reason '+ex.c+'">'+ex.t+(t.nifty?' · '+(t.source||'Legacy entry')+' · '+t.entry+' → '+t.exit+' IST'+(t.exit_index!=null?' · NIFTY '+t.exit_index:''):'')+'</div>'+
       '</div>'+
     '</div>'
   }).join('');
@@ -2096,11 +2098,14 @@ function chooseNifty(mode){
   $('niftyPanel').hidden=VIEW!=='trades'||CH!=='nifty';
   $('niftyFilterLabel').hidden=!original;
   const series=original&&$('niftyFilter').checked?'nifty035':mode;
-  const names={nifty_all:'Original',nifty035:'Original · 0.35%',nifty_floor_1k:'₹1,000 Floor',nifty_floor_2k:'2 lots · ₹2,000 Floor',nifty_floor_4k_8lot:'8 lots · ₹4,000 Floor'};
+  const names={nifty_all:'Original',nifty035:'Original · 0.35%',nifty_floor_1k:'₹1,000 Floor',nifty_floor_2k:'2 lots · ₹2,000 Floor',nifty_floor_4k_8lot:'8 lots · ₹4,000 Floor',nifty_floor_2k_sl85:'2 lots · ₹2,000 Floor · 85% SL'};
   $('channelName').textContent='NIFTY 1m · '+names[series];
   $('niftyRule').textContent='Paper · Estimated net P&L · Today includes open trades · Totals use closed trades'+
     (original?'':' · No range filter · '+(series==='nifty_floor_4k_8lot'?'₹4,000':'₹1,000')+' steps · Floor resets each trade · Fresh breakout and retest required');
-  for(const key of ['nifty_all','nifty_floor_1k','nifty_floor_2k','nifty_floor_4k_8lot']){
+  if(series==='nifty_floor_2k_sl85'){
+    $('niftyRule').textContent+=' · Exit at 85% of the opening range on sampled 5s closes. Reversal requires a 1m close beyond the full range and a retest.';
+  }
+  for(const key of ['nifty_all','nifty_floor_1k','nifty_floor_2k','nifty_floor_4k_8lot','nifty_floor_2k_sl85']){
     $(key).classList.toggle('active',mode===key);
     $(key).setAttribute('aria-pressed',String(mode===key));
   }

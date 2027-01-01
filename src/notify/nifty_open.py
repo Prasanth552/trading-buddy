@@ -18,12 +18,18 @@ INDEX = "NSE_INDEX|Nifty 50"
 CHANNELS = ("nifty035", "nifty_all")
 EIGHT_LOTS = "nifty_floor_4k_8lot"
 FLOORS = {"nifty_floor_1k": 1000, "nifty_floor_2k": 2000, EIGHT_LOTS: 4000}
+RANGE85 = "nifty_floor_2k_sl85"
+PAPER_FLOORS = {**FLOORS, RANGE85: 2000}
 
 
 def sized_leg(leg, channel):
     """Always size a fresh copy of the one-lot signal, including on restart."""
     if channel == EIGHT_LOTS:
         return dict(leg, qty=leg["qty"] * 8, floor_step=4000)
+    if channel == RANGE85:
+        # Keep the original boundary for reversal confirmation. Never mutate touch.
+        stop = round(leg["spot"] + .85 * (leg["stop"] - leg["spot"]), 4)
+        return dict(leg, qty=leg["qty"] * 2, stop=stop, range85=True)
     if channel == "nifty_floor_2k":
         return dict(leg, qty=leg["qty"] * 2)
     return leg.copy()
@@ -44,6 +50,48 @@ def mark_position(position, mark, stamp, threshold=None):
     if net >= threshold:
         position["floor"] = advance_floor(net, threshold, floor, position.get("floor_step", 1000))
     return False
+
+
+def range_crossed(position, index):
+    return index <= position["stop"] if position["symbol"].endswith(" CE") else index >= position["stop"]
+
+
+def finish_bucket(position, stamp):
+    """Only the last paired quote in a completed five-second interval counts."""
+    bucket = position.get("_bucket")
+    if not bucket or stamp < bucket[0]:
+        return False
+    end, index, price = position.pop("_bucket")
+    if not range_crossed(position, index):
+        return False
+    mark_position(position, price, end)
+    position.update(status="RANGE_SL", exit=end, exit_index=index)
+    return True
+
+
+def sample_position(position, price, stamp, threshold, index=None):
+    if position.get("range85") and finish_bucket(position, stamp):
+        return True
+    if mark_position(position, price, stamp, threshold):
+        position.pop("_bucket", None)
+        return True
+    if position.get("range85") and index is not None:
+        second = int(stamp[-2:])
+        # The completed one-minute candle supplies the close at :00.
+        if second < 55:
+            end = f"{stamp[:5]}:{(second//5+1)*5:02d}"
+            position["_bucket"] = (end, index, price)
+    return False
+
+
+def restore_quotes(position, threshold, samples, minute, until):
+    indices = dict(samples.get((INDEX, minute), ())) if position.get("range85") else {}
+    for stamp, price in samples.get((position["symbol"], minute), ()):
+        if stamp <= position["entry"]:
+            continue
+        if sample_position(position, price, stamp, threshold, indices.get(stamp)):
+            return True
+    return finish_bucket(position, until)
 
 
 def new_leg(strike, side, expiry, qty, stamp, buy, level, high, low):
@@ -85,32 +133,31 @@ def replay(bars, option, limit, threshold=None, samples=None, touch=None, pendin
                 spot = level
         if position:
             stopped = spot < low if side == "CE" else spot > high
-            floor_exit = False
+            early = channel == RANGE85 and range_crossed(position, spot)
             if threshold:
-                for stamp, price in (samples or {}).get((position["symbol"], t.strftime("%H:%M")), ()):
-                    if stamp <= position["entry"]:
+                restore_quotes(position, threshold, samples or {}, t.strftime("%H:%M"), end)
+            if position["status"] == "OPEN":
+                if not (stopped or early or eod or t == last or threshold):
+                    continue
+                if t not in premiums and not (stopped or early or eod or t == last):
+                    continue
+                if not mark_position(position, premiums[t][2], end, threshold):
+                    if not (stopped or early or eod):
                         continue
-                    if mark_position(position, price, stamp, threshold):
-                        floor_exit = True
-                        break
-            if not (stopped or eod or t == last or threshold):
-                continue
-            if not floor_exit:
-                if t not in premiums and not (stopped or eod or t == last):
-                    continue
-                floor_exit = mark_position(position, premiums[t][2], end, threshold)
-            if not floor_exit:
-                if not (stopped or eod):
-                    continue
-                position.update(exit=end, status="EOD" if eod else "SL")
+                    reason = "EOD" if eod else ("RANGE_SL" if early else "SL")
+                    position.update(exit=end, status=reason)
+                    if reason == "RANGE_SL":
+                        position["exit_index"] = spot
             realized += position["net"]
             if eod or realized <= -limit:
                 return trades
-            # The stop close confirms the other breakout. Never fill on that close.
-            required = side = None if floor_exit else ("PE" if side == "CE" else "CE")
+            floor_exit = position["status"] == "FLOOR"
+            # An early exit alone cannot confirm the opposite breakout.
+            required = None if floor_exit else ("PE" if side == "CE" else "CE")
+            side = required if stopped else None
             saved = retests or {}
             touch = saved.get(f"{channel}/{position['exit']}")
-            if not floor_exit and touch is None:
+            if channel != RANGE85 and not floor_exit and touch is None:
                 touch = saved.get(end)  # older, shared SL observations
             position = None
             continue
@@ -198,7 +245,7 @@ def snapshot(now, samples=None, touch=None, retests=None):
         else:
             result[channel] = replay(bars, option, MAX_DAILY_LOSS_PER_STRATEGY[channel],
                                      touch=touch, pending=pending, channel=channel, retests=retests)
-    for channel, threshold in FLOORS.items():
+    for channel, threshold in PAPER_FLOORS.items():
         result[channel] = replay(bars, option, MAX_DAILY_LOSS_PER_STRATEGY[channel],
                                  threshold, samples, touch, pending, channel, retests)
     result["pending"] = pending
@@ -206,7 +253,7 @@ def snapshot(now, samples=None, touch=None, retests=None):
 
 
 def open_floors(result):
-    for channel, threshold in FLOORS.items():
+    for channel, threshold in PAPER_FLOORS.items():
         trades = result.get(channel)
         if trades and trades[-1]["status"] == "OPEN":
             yield trades[-1], threshold
@@ -228,6 +275,9 @@ def observe(result, now):
     expiry, contracts = master(now.date())
     keys = [INDEX] if pending else []
     active = list(open_floors(result))
+    monitor_index = any(p.get("range85") for p, _ in active)
+    if monitor_index and not pending:
+        keys.append(INDEX)
     symbols = {}
     for position, _ in active:
         symbol = position["symbol"]
@@ -252,8 +302,10 @@ def observe(result, now):
     for position, threshold in active:
         price = prices[symbols[position["symbol"]]]
         if price is not None:
-            mark_position(position, price, stamp, threshold)
+            sample_position(position, price, stamp, threshold, prices.get(INDEX))
     samples = [(symbol, stamp, prices[key]) for symbol, key in symbols.items() if prices[key] is not None]
+    if monitor_index and prices.get(INDEX) is not None:
+        samples.append((INDEX, stamp, prices[INDEX]))
     for channel, (side, level, strike, key, qty) in setups.items():
         if prices[INDEX] is None or prices[key] is None:
             continue
@@ -319,11 +371,7 @@ def main():
                 result = snapshot(now, samples, saved.get("touch"), saved.get("retests"))
                 # Restore observations already recorded this minute after restart.
                 for position, threshold in open_floors(result):
-                    for stamp, price in samples.get((position["symbol"], result["asof"]), ()):
-                        if stamp <= position["entry"]:
-                            continue
-                        if mark_position(position, price, stamp, threshold):
-                            break
+                    restore_quotes(position, threshold, samples, result["asof"], now.strftime("%H:%M:%S"))
                 save(day, result)
                 completed = min(minute, minute.replace(hour=15, minute=30))
             except Exception:
