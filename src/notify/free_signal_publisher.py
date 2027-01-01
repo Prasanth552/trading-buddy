@@ -178,7 +178,8 @@ async def _client():
     api_id = int(os.environ.get("TELEGRAM_API_ID", "0"))
     api_hash = os.environ.get("TELEGRAM_API_HASH", "")
     session = os.environ.get("FREE_SIGNAL_TELEGRAM_SESSION", "data/telegram_vip.session")
-    expected = os.environ.get("FREE_SIGNAL_ACCOUNT_ID", "8903212575")
+    expected_id = os.environ.get("FREE_SIGNAL_ACCOUNT_ID", "")
+    expected_phone = os.environ.get("FREE_SIGNAL_ACCOUNT_PHONE", "8903212575")
     if not api_id or not api_hash:
         raise RuntimeError("TELEGRAM_API_ID and TELEGRAM_API_HASH are required")
     client = TelegramClient(session, api_id, api_hash)
@@ -186,8 +187,11 @@ async def _client():
     if not await client.is_user_authorized():
         raise RuntimeError(f"Telegram session is not authorized: {session}")
     me = await client.get_me()
-    if expected and str(me.id) != str(expected):
-        raise RuntimeError(f"Wrong Telegram account {me.id}, expected {expected}")
+    phone = str(getattr(me, "phone", "") or "")
+    if expected_id and str(me.id) != str(expected_id):
+        raise RuntimeError(f"Wrong Telegram account id {me.id}, expected {expected_id}")
+    if expected_phone and not phone.endswith(str(expected_phone).lstrip("+")):
+        raise RuntimeError(f"Wrong Telegram account phone +{phone}, expected suffix {expected_phone}")
     return client
 
 
@@ -198,7 +202,7 @@ async def run() -> None:
         raise RuntimeError("FREE_SIGNAL_CHANNEL_ID is required")
     client = await _client()
     entity = await client.get_entity(destination)
-    log.info("Free publisher connected as account %s to %s", os.environ.get("FREE_SIGNAL_ACCOUNT_ID", "8903212575"), destination)
+    log.info("Free publisher connected to %s using Telegram account phone suffix %s", destination, os.environ.get("FREE_SIGNAL_ACCOUNT_PHONE", "8903212575"))
     try:
         while True:
             events: list[tuple[str, str, str]] = []
