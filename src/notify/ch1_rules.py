@@ -13,7 +13,9 @@ ALIASES = {"DATAPATTERN": "DATAPATTNS", "KALYANJIL": "KALYANKJIL",
            "BHARATFORGE": "BHARATFORG", "FEDERALBANK": "FEDERALBNK", "DELIVERY": "DELHIVERY",
            "HEROMOTO": "HEROMOTOCO", "LICHSG": "LICHSGFIN", "REC": "RECLTD",
            "PERSEISTENT": "PERSISTENT", "TATACONSUN": "TATACONSUM",
-           "LIC": "LICI", "BAJAJAUTO": "BAJAJ-AUTO", "NAMINDIA": "NAM-INDIA"}
+           "LIC": "LICI", "BAJAJAUTO": "BAJAJ-AUTO", "NAMINDIA": "NAM-INDIA",
+           # Upstox uses BOSCHLTD while the Telegram channel says BOSCH.
+           "BOSCH": "BOSCHLTD"}
 
 
 @dataclass(frozen=True)
@@ -42,13 +44,16 @@ def parse(text):
         return None
     tail = m["tail"].strip().removesuffix("WAIT TO ACTIVATE").strip()
     month = None
-    if tail.endswith(" SERIES"):
-        months = {calendar.month_name[i].upper(): i for i in range(1, 13)}
-        words = tail.split()
-        month = months.get(words[-2])
-        if not month:
-            return None
+    # The channel sends both "JANUARY SERIES" and the shorter "... JANUARY".
+    # Strip the month suffix before validating target metadata.
+    months = {calendar.month_name[i].upper(): i for i in range(1, 13)}
+    words = tail.split()
+    if words and words[-1] == "SERIES" and len(words) >= 2 and words[-2] in months:
+        month = months[words[-2]]
         tail = " ".join(words[:-2])
+    elif words and words[-1] in months:
+        month = months[words[-1]]
+        tail = " ".join(words[:-1])
     # Targets are metadata for the audit only. Never infer a missing SL from them.
     targets = ()
     if tail:
