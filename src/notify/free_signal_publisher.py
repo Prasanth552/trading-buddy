@@ -46,7 +46,8 @@ def _now() -> str:
 
 def _money(value: Any) -> str:
     try:
-        return f"₹{float(value):,.2f}"
+        amount = float(value)
+        return f"-₹{abs(amount):,.2f}" if amount < 0 else f"₹{amount:,.2f}"
     except (TypeError, ValueError):
         return "₹—"
 
@@ -136,6 +137,41 @@ def format_morning_message(day: str) -> str:
             f"{quote}\n\n"
             "Today’s reminder: follow the plan, respect risk and avoid overtrading."
             + _footer())
+
+
+def format_daily_summary(day: str, trades: list[dict[str, Any]]) -> str:
+    total = sum(float(t.get("pnl") or t.get("net") or 0) for t in trades)
+    wins = sum(float(t.get("pnl") or t.get("net") or 0) > 0 for t in trades)
+    losses = sum(float(t.get("pnl") or t.get("net") or 0) < 0 for t in trades)
+    tone = ("Tough session, buddy. We will recover in tomorrow’s session. "
+            "Stay disciplined and avoid overtrading." if total < 0 else
+            "Good session. Protect the process and stay disciplined tomorrow.")
+    lines = [
+        "DAILY SUMMARY",
+        "",
+        f"Date: {day}",
+        f"Trades: {len(trades)}",
+        f"Wins: {wins} | Losses: {losses}",
+        f"Total paper P&L: {_money(total)}",
+        "",
+        tone,
+    ]
+    return "\n".join(lines)
+
+
+def _today_summary_trades(day: str) -> list[dict[str, Any]]:
+    trades: list[dict[str, Any]] = []
+    with db.get_conn() as conn:
+        row = conn.execute("SELECT payload FROM nifty_paper WHERE day=?", (day,)).fetchone()
+        if row:
+            payload = json.loads(row["payload"])
+            for trade in payload.get("nifty_floor_2k") or []:
+                trades.append({"net": trade.get("net", 0)})
+        rows = conn.execute(
+            "SELECT pnl FROM trades WHERE channel='cepe' AND ts LIKE ?", (day + "%",)
+        ).fetchall()
+        trades.extend({"pnl": row["pnl"] or 0} for row in rows)
+    return trades
 
 
 def format_nifty_event(day: str, index: int, trade: dict[str, Any], event: str) -> str:
@@ -252,6 +288,15 @@ async def run() -> None:
                     message = await client.send_message(entity, format_morning_message(day))
                     _record_post(key, "morning", state_hash, message.id)
                     log.info("Posted morning message as Telegram message %s", message.id)
+            if now.hour >= 15 and (now.hour > 15 or now.minute >= 30):
+                day = now.date().isoformat()
+                key = f"summary:{day}"
+                summary_trades = _today_summary_trades(day)
+                state_hash = _hash(summary_trades)
+                if summary_trades and not _already_posted(key, state_hash):
+                    message = await client.send_message(entity, format_daily_summary(day, summary_trades))
+                    _record_post(key, "summary", state_hash, message.id)
+                    log.info("Posted EOD summary as Telegram message %s", message.id)
             events: list[tuple[str, str, str]] = []
             with db.get_conn() as conn:
                 row = conn.execute("SELECT day,payload FROM nifty_paper ORDER BY day DESC LIMIT 1").fetchone()
