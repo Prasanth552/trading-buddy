@@ -10,7 +10,7 @@ import sqlite3
 from telethon import TelegramClient
 from telethon.tl.types import InputPeerChannel
 
-from src.notify.free_signal_publisher import _nifty_events
+from src.notify.free_signal_publisher import _cepe_events, _nifty_events
 
 
 async def main(day: str) -> None:
@@ -23,8 +23,8 @@ async def main(day: str) -> None:
         raise SystemExit(f"No NIFTY paper record for {day}")
     payload = json.loads(row["payload"])
     payload["day"] = day
-    events = _nifty_events(payload)
-    print(f"NIFTY events for {day}: {len(events)}")
+    events = _nifty_events(payload) + _cepe_events(day)
+    print(f"NIFTY and PECE events for {day}: {len(events)}")
     if not events:
         return
 
@@ -37,11 +37,12 @@ async def main(day: str) -> None:
         int(os.environ["FREE_SIGNAL_CHANNEL_ID"][4:]),
         int(os.environ["FREE_SIGNAL_CHANNEL_ACCESS_HASH"]),
     )
-    parent_id = None
+    parent_ids = {}
     for key, _, text in events:
-        message = await client.send_message(peer, text, reply_to=parent_id or None)
+        prefix = key.split(":")[0] + ":" + key.split(":")[1]
+        message = await client.send_message(peer, text, reply_to=parent_ids.get(prefix))
         if key.endswith(":entry"):
-            parent_id = message.id
+            parent_ids[prefix] = message.id
         print(f"posted {key} as {message.id}")
     await client.disconnect()
 

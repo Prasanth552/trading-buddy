@@ -175,9 +175,9 @@ def _nifty_events(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
     return out
 
 
-def _cepe_events() -> list[tuple[str, str, str]]:
+def _cepe_events(day: str | None = None) -> list[tuple[str, str, str]]:
     out: list[tuple[str, str, str]] = []
-    today = datetime.now(IST).date().isoformat()
+    today = day or datetime.now(IST).date().isoformat()
     with db.get_conn() as conn:
         rows = conn.execute(
             """SELECT id,symbol,qty,price,status,exit_price,pnl,stop_price,target_price,ts,ts_exit
