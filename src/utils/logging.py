@@ -17,6 +17,28 @@ _IST = ZoneInfo(config.TIMEZONE)
 _CONFIGURED = False
 
 
+class _ResilientFileHandler(logging.FileHandler):
+    """Keep console logging active if opening the shared daily log fails."""
+    def __init__(self, filename, console):
+        super().__init__(filename, encoding="utf-8", delay=True)
+        self.console = console
+        self._unavailable = False
+
+    def emit(self, record):
+        try:
+            super().emit(record)
+        except OSError as exc:
+            # delay=True opens the file outside StreamHandler's error handling.
+            # Retry on the next record, but report only once per outage.
+            if not self._unavailable:
+                self._unavailable = True
+                self.console.handle(logging.LogRecord(
+                    record.name, logging.WARNING, record.pathname, record.lineno,
+                    "File logging unavailable, continuing on console: %s", (exc,), None))
+        else:
+            self._unavailable = False
+
+
 class _ISTFormatter(logging.Formatter):
     """Formatter that renders timestamps in IST regardless of host TZ."""
 
@@ -34,7 +56,10 @@ def setup_logging(level: int = logging.INFO) -> logging.Logger:
     if _CONFIGURED:
         return logger
 
-    os.makedirs(config.LOG_DIR, exist_ok=True)
+    try:
+        os.makedirs(config.LOG_DIR, exist_ok=True)
+    except OSError:
+        pass  # The delayed handler reports the failure on first use.
 
     # Make the console UTF-8 safe (Windows defaults to cp1252, which can't
     # encode '₹' and other symbols and would crash the StreamHandler).
@@ -55,9 +80,7 @@ def setup_logging(level: int = logging.INFO) -> logging.Logger:
     # One file per day (date in the name) — avoids the Windows rotate-rename
     # collision when several processes (scheduler + manual commands) share a log.
     log_name = f"trading_buddy_{datetime.now(_IST):%Y-%m-%d}.log"
-    file_handler = logging.FileHandler(
-        os.path.join(config.LOG_DIR, log_name), encoding="utf-8", delay=True
-    )
+    file_handler = _ResilientFileHandler(os.path.join(config.LOG_DIR, log_name), console)
     file_handler.setFormatter(fmt)
 
     logger.setLevel(level)

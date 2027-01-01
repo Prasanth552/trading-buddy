@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from strategy_lab import market as m
-from src.notify.nifty_rules import advance_floor, calc_charges, signal
+from src.notify.nifty_rules import advance_floor, calc_charges, retested, signal
 from src.notify.channel_listener import MAX_DAILY_LOSS_PER_STRATEGY
 
 ROOT = Path(os.getenv("NIFTY_STUDY", "../ch1-audit/floor6"))
@@ -94,7 +94,7 @@ def run(day, bars, fast, expiry, level, order):
             break
         minute = base + 60*i
         touch = next((t for t in range(minute, minute+60, 5)
-                      if t in fast and fast[t][2] <= spot <= fast[t][1]), None)
+                      if t in fast and retested(side, spot, fast[t][1], fast[t][2])), None)
         if touch is None:
             raise RuntimeError("Index minute and five-second touch disagree")
         entry = touch+5
@@ -145,7 +145,7 @@ if __name__ == "__main__":
             errors.append(d)
     if errors:
         raise SystemExit("Incomplete sessions: "+str(len(errors)))
-    (ROOT/"nov20-dec24-retest.json").write_text(json.dumps(output))
+    (ROOT/"nov20-dec24-crossing.json").write_text(json.dumps(output))
     for order,variants in output.items():
         for level,days in variants.items():
             pnl = [round(t["net"]*100) for trades in days.values() for t in trades]

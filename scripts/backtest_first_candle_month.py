@@ -31,6 +31,9 @@ def replay(day, raw):
     for c in candles[1:]:
         if entry is None:
             side,entry=signal(hi,lo,side,c[2:5],required)
+            if entry is not None:
+                # A gap through the boundary cannot fill at the skipped index price.
+                entry=min(entry,c[1]) if side=="CE" else max(entry,c[1])
             continue
         sl=(side=='CE' and c[4]<lo) or (side=='PE' and c[4]>hi)
         if sl:

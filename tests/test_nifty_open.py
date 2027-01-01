@@ -47,10 +47,36 @@ class TestNiftyPaper(TestCase):
     def test_wicks_gaps_and_retests(self):
         self.assertEqual(signal(100, 90, None, (101, 91, 99)), (None, None))
         self.assertEqual(signal(100, 90, None, (101, 91, 101)), ("CE", None))
-        self.assertEqual(signal(100, 90, "CE", (99, 95, 96)), (None, None))
-        self.assertEqual(signal(100, 90, "PE", (99, 91, 92)), (None, None))
+        self.assertEqual(signal(100, 90, "CE", (99, 95, 96)), ("CE", 100))
+        self.assertEqual(signal(100, 90, "PE", (99, 91, 92)), ("PE", 90))
+        self.assertEqual(signal(100, 90, "CE", (103, 100.05, 102)), ("CE", None))
+        self.assertEqual(signal(100, 90, "PE", (89.95, 85, 88)), ("PE", None))
         self.assertEqual(signal(100, 90, "PE", (91, 89, 90)), ("PE", 90))
         self.assertEqual(signal(100, 90, "CE", (101, 100, 101)), ("CE", 100))
+
+    def test_jan1_gap_matches_live_and_minute_replay(self):
+        t = datetime(2027, 1, 1, 9, 15)
+        bars = {t:(25216.55,25138.80,25184.40),
+                t+timedelta(minutes=1):(25218.15,25166.10,25216.65)}
+        pending = {}
+        channel = "nifty_floor_2k"
+        self.assertEqual(replay(bars, None, 25000, pending=pending, channel=channel), [])
+        state = dict(high=25216.55, low=25138.80, pending=pending["side"],
+                     eligible=pending["channels"], nifty_floor_2k=[])
+        now = t+timedelta(minutes=2)
+        with patch("src.notify.nifty_open.master", return_value=(t.date(),{(25200,"CE"):("key",65)})), \
+             patch("src.notify.nifty_open.quotes", return_value=[25216.15,99]), \
+             patch("src.notify.nifty_open.mc.now_ist", return_value=now), \
+             patch("src.notify.nifty_open.save"):
+            observe(state, now)
+        bars[now] = (25216.15,25195.50,25208.60)
+        def option(strike, side):
+            return t.date(),65,{now:(0,0,96)}
+        fallback, = replay(bars, option, 25000, channel=channel)
+        restored, = replay(bars, option, 25000, channel=channel, touch=state["touch"])
+        self.assertEqual(fallback["symbol"], restored["symbol"])
+        self.assertEqual((fallback["entry"],fallback["buy"]), ("09:18",96))
+        self.assertEqual((restored["entry"],restored["buy"]), ("09:17:00",99))
 
     def test_charges_and_half_steps(self):
         self.assertEqual(advance_floor(2499.99, 1500, 0), 1500)

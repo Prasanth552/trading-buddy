@@ -12,7 +12,7 @@ import requests
 from src.storage import db
 from src.utils import market_calendar as mc
 from src.notify.channel_listener import MAX_DAILY_LOSS_PER_STRATEGY
-from src.notify.nifty_rules import advance_floor, calc_charges, signal
+from src.notify.nifty_rules import advance_floor, calc_charges, retested, signal
 
 INDEX = "NSE_INDEX|Nifty 50"
 CHANNELS = ("nifty035", "nifty_all")
@@ -233,7 +233,7 @@ def observe(result, now):
         return
     stamp = observed.strftime("%H:%M:%S")
     if side:
-        if (side == "CE" and index > level) or (side == "PE" and index < level):
+        if not retested(side, level, index, index):
             return
         leg = new_leg(strike, side, expiry, qty, stamp, price, level, result["high"], result["low"])
         eligible = result["eligible"]
