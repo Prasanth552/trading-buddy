@@ -200,7 +200,12 @@ def run_backtest(spec: StrategySpec, start_date: str, end_date: str) -> ReplayRe
             entry_minute = index + 1
             if entry_minute >= eod or entry_minute not in option_bars[side]:
                 continue
-            stop = _prior_stop(bars, ref_start, reference_low, reference_high, side)
+            if side == "CE" and spec.ce_stop == "reference_low":
+                stop = float(reference_low)
+            elif side == "PE" and spec.pe_stop == "reference_high":
+                stop = float(reference_high)
+            else:
+                stop = _prior_stop(bars, ref_start, reference_low, reference_high, side)
             if stop is None:
                 skipped.append({"day": str(day), "reason": f"no qualifying prior {side} stop"})
                 break
