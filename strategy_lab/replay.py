@@ -200,33 +200,51 @@ def run_backtest(spec: StrategySpec, start_date: str, end_date: str) -> ReplayRe
             entry_minute = index + 1
             if entry_minute >= eod or entry_minute not in option_bars[side]:
                 continue
-            if side == "CE" and spec.ce_stop == "reference_low":
-                stop = float(reference_low)
-            elif side == "PE" and spec.pe_stop == "reference_high":
-                stop = float(reference_high)
-            else:
-                stop = _prior_stop(bars, ref_start, reference_low, reference_high, side)
-            if stop is None:
-                skipped.append({"day": str(day), "reason": f"no qualifying prior {side} stop"})
-                break
-            option = option_bars[side]
-            entry_price = float(option[entry_minute][0])
-            exit_minute, reason = eod, "eod"
-            for later in range(entry_minute + 1, eod + 1):
-                if later not in option:
-                    continue
-                underlying_close = bars[later][3]
-                hit = (side == "CE" and underlying_close <= stop) or (side == "PE" and underlying_close >= stop)
-                if hit:
-                    exit_minute, reason = later, "stop"
+            current_side = side
+            current_entry = entry_minute
+            while current_side and day_trades < max_per_day:
+                if current_side == "CE" and spec.ce_stop == "reference_low":
+                    stop = float(reference_low)
+                elif current_side == "PE" and spec.pe_stop == "reference_high":
+                    stop = float(reference_high)
+                else:
+                    stop = _prior_stop(bars, ref_start, reference_low, reference_high, current_side)
+                if stop is None:
+                    skipped.append({"day": str(day), "reason": f"no qualifying prior {current_side} stop"})
+                    current_side = None
                     break
-            if exit_minute not in option:
-                skipped.append({"day": str(day), "reason": f"missing {side} exit candle"})
-                break
-            trades.append(_close_trade(day, side, strike, quantity, entry_minute, exit_minute,
-                                       entry_price, float(option[exit_minute][0]), reason, stop))
-            day_trades += 1
-            entered_until = exit_minute
-            armed[side] = False
+                option = option_bars[current_side]
+                if current_entry >= eod or current_entry not in option:
+                    current_side = None
+                    break
+                entry_price = float(option[current_entry][0])
+                exit_minute, reason = eod, "eod"
+                for later in range(current_entry + 1, eod + 1):
+                    if later not in option:
+                        continue
+                    underlying_close = bars[later][3]
+                    hit = ((current_side == "CE" and underlying_close <= stop) or
+                           (current_side == "PE" and underlying_close >= stop))
+                    if hit:
+                        exit_minute, reason = later, "stop"
+                        break
+                if exit_minute not in option:
+                    skipped.append({"day": str(day), "reason": f"missing {current_side} exit candle"})
+                    current_side = None
+                    break
+                trades.append(_close_trade(day, current_side, strike, quantity, current_entry, exit_minute,
+                                           entry_price, float(option[exit_minute][0]), reason, stop))
+                day_trades += 1
+                entered_until = exit_minute
+                armed[current_side] = False
+                if reason != "stop" or spec.after_stop != "immediate_opposite_entry" or exit_minute >= eod:
+                    current_side = None
+                    break
+                opposite = "PE" if current_side == "CE" else "CE"
+                if exit_minute not in option_bars[opposite]:
+                    current_side = None
+                    break
+                current_side = opposite
+                current_entry = exit_minute
 
     return ReplayResult(str(begin), str(finish), _summary(trades), trades, skipped)
