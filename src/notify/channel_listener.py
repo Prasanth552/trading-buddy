@@ -4394,6 +4394,7 @@ async def start_listener() -> None:
     ch1b_id = os.getenv("SIGNAL_CHANNEL1B_ID", "")
     ch2_id = os.getenv("SIGNAL_CHANNEL2_ID", "")
     ch2_vip_id = os.getenv("SIGNAL_CH2_VIP_ID", "")
+    vip_saver_id = os.getenv("VIP_MESSAGE_SAVER_CHANNEL_ID", "")
     ch3_id = os.getenv("SIGNAL_CHANNEL3_ID", "")
     ch2_vip_phone = os.getenv("TELEGRAM_VIP_PHONE", "")
 
@@ -4406,6 +4407,7 @@ async def start_listener() -> None:
     ch2_int = _normalize_channel_id(ch2_id) if ch2_id else None
     ch2_vip_int = _normalize_channel_id(ch2_vip_id) if ch2_vip_id else None
     ch3_int = _normalize_channel_id(ch3_id) if ch3_id else None
+    vip_saver_int = _normalize_channel_id(vip_saver_id) if vip_saver_id else None
 
     # CH3 runs in its own isolated service (ch3_listener.py) — do NOT listen here
     isolated_ch1 = os.path.exists(os.path.join(config.DATA_DIR, ".ch1_isolated"))
@@ -4431,6 +4433,7 @@ async def start_listener() -> None:
 
     _telegram_connected = False
     _vip_connected = False
+    vip_message_saver = None
     try:
         await client.start(phone=phone)
         me = await client.get_me()
@@ -4451,6 +4454,37 @@ async def start_listener() -> None:
                 log.info("Resolved entity for channel %s", _ch_id)
             except Exception as _ent_err:
                 log.warning("Could not resolve entity for channel %s: %s", _ch_id, _ent_err)
+
+        # Optional read-only capture for auto-deleting premium channels.  This
+        # handler is intentionally separate from on_signal so saved messages
+        # can never create trades or affect channel state.
+        if vip_saver_int:
+            try:
+                from src.notify.vip_message_saver import VipMessageSaver
+
+                vip_message_saver = VipMessageSaver.from_env(vip_saver_int)
+                if vip_message_saver is not None:
+                    await client.get_entity(vip_saver_int)
+
+                    @client.on(events.NewMessage(chats=[vip_saver_int]))
+                    async def on_vip_message_saved(event):
+                        try:
+                            saved = await vip_message_saver.save(event)
+                            if saved:
+                                log.info("[VIP-SAVER] saved message id=%s", event.message.id)
+                        except Exception:
+                            log.exception("[VIP-SAVER] failed to save message id=%s", getattr(event.message, "id", "?"))
+
+                    log.info(
+                        "[VIP-SAVER] enabled for channel %s; output=%s; until=%s",
+                        vip_saver_int,
+                        vip_message_saver.output_dir,
+                        vip_message_saver.until.isoformat() if vip_message_saver.until else "indefinite",
+                    )
+                else:
+                    log.info("[VIP-SAVER] channel configured but saver is disabled")
+            except Exception as _saver_err:
+                log.warning("[VIP-SAVER] could not start for channel %s: %s", vip_saver_int, _saver_err)
     except Exception as _tg_err:
         log.warning("Telegram connection failed (%s) — running scanners only (no channel signals)", _tg_err)
         _notify(f"*[SYSTEM] Telegram offline* — {_tg_err}. Scanners (OEH/OEL/ORB/BSQ) will run normally.")
