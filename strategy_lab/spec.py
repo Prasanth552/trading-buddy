@@ -149,25 +149,30 @@ def parse_strategy(text: str) -> ParseResult:
         s.exit_mode = "sl_or_eod"
     elif "eod" in lower or "end of day" in lower:
         ambiguities.append("EOD time is missing (for example, 15:15 or 15:30 IST).")
-    if "floor" in lower and not re.search(r"no\s+floor|without\s+(?:a\s+)?floor|floor\s+(?:disabled|off)", lower):
+    floor_disabled = re.search(r"no\s+floor|without\s+(?:a\s+)?floor|floor\s*[:\-]?\s*(?:disabled|off)", lower)
+    if "floor" in lower and not floor_disabled:
         s.floor_enabled = True
         floor = _first(r"(?:floor|target).*?(?:₹|rs\.?|rupees?)?\s*([\d,]+)", raw)
         if floor:
             s.floor_step = float(floor.replace(",", ""))
         else:
             ambiguities.append("Floor is enabled but its rupee step is missing.")
-    elif "no floor" in lower or "without floor" in lower or "floor disabled" in lower:
+    elif floor_disabled:
         s.floor_enabled = False
     else:
         s.floor_enabled = None
         ambiguities.append("Floor behaviour is missing: specify a floor step or explicitly disable floors.")
 
-    lots = _first(r"(\d+)\s*lots?", lower)
+    lots = _first(r"(?:lots?|lot\s*size)\s*[:=]?\s*(\d+)", lower)
+    if not lots:
+        lots = _first(r"(\d+)\s*lots?", lower)
     if lots:
         s.lots = int(lots)
     else:
         ambiguities.append("Lot size is missing.")
-    max_trades = _first(r"(?:maximum|max|limit)\s*(?:of\s*)?(\d+)\s*trades?", lower)
+    max_trades = _first(r"(?:maximum|max|limit)(?:\s+trades?\s+per\s+day)?\s*(?:of\s*)?[:=]?\s*(\d+)\s*trades?", lower)
+    if not max_trades:
+        max_trades = _first(r"(?:maximum|max|limit)\s+trades?\s+per\s+day\s*[:=]?\s*(\d+)", lower)
     if max_trades:
         s.max_trades_per_day = int(max_trades)
     else:

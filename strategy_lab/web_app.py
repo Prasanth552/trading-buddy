@@ -12,7 +12,23 @@ from strategy_lab.replay import run_backtest
 from strategy_lab.script_contract import validate_script
 from strategy_lab.spec import parse_strategy
 
-PROMPT = """Write a dependency-free Python 3 strategy module for Trading Buddy Strategy Lab. Do not import modules and do not access files, network, broker APIs, databases, subprocesses, environment variables, or the clock. Define exactly: strategy_info() returning a dict with name and description; generate_signals(candles, config) returning a list of dicts. candles is a list of dicts with timestamp, open, high, low, close, volume. config contains the reference candle start/end, EOD time, and risk settings. Each signal dict must contain timestamp, side (CE or PE), reason, entry_level, stop_level, and expiry_rule. Use only deterministic pure calculations from candles and config. Never look ahead: a signal may use only candles at or before its timestamp. Return [] when there is no valid signal. Include clear comments explaining the entry, stop, and exit assumptions."""
+PROMPT = """Convert the user's strategy idea into ONE copy-ready Trading Buddy Strategy Lab description. Do not write Python. Do not invent missing rules; ask a clarification question instead. Use only one supported underlying: NIFTY, BANKNIFTY, or SENSEX. The final description must use this exact labelled format and wording:
+
+Underlying: <NIFTY|BANKNIFTY|SENSEX>
+Reference: <one|five|...>-minute candle from HH:MM to HH:MM IST
+Entry confirmation: <state whether a breakout needs a candle close and a later retest; describe both CE and PE directions>
+CE contract: nearest ATM CE (or an explicitly chosen strike rule)
+PE contract: nearest ATM PE (or an explicitly chosen strike rule)
+CE stop: <reference candle low OR most recent prior low below the reference low OR another explicit rule>
+PE stop: <reference candle high OR most recent prior high above the reference high OR another explicit rule>
+After stop-loss: <immediate opposite entry OR stop for the day OR wait for a new signal>
+Exit: close everything at EOD HH:MM IST (or state the exact non-EOD exit rule)
+Floor: <disabled OR enabled with a rupee step, for example ₹1000 per step>
+Lots: <positive integer>
+Maximum trades per day: <positive integer>
+Expiry: <nearest weekly expiry OR nearest monthly expiry OR nearest expiry>
+
+Keep the times in 24-hour HH:MM form. Include the words “candle from” before the reference times. Return only the final labelled description after all required details are known."""
 
 HTML = """<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Trading Buddy Strategy Lab</title>
