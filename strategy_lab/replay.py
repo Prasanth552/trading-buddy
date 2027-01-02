@@ -1,4 +1,4 @@
-"""Deterministic replay for the plain-English NIFTY opening-range strategy.
+"""Deterministic replay for index opening-range strategies.
 
 This module is deliberately independent of the live trader.  It consumes the
 existing historical cache through ``strategy_lab.market`` and returns plain
@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
-import json
 import re
 from typing import Any
 
@@ -94,7 +93,8 @@ def _summary(trades: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _options_with_fallback(market: Any, expiry: date, desired_strike: int, day: date) -> tuple[int, dict[str, dict[int, tuple]]]:
+def _options_with_fallback(market: Any, underlying: str, expiry: date, desired_strike: int,
+                           day: date, end: date) -> tuple[int, dict[str, dict[int, tuple]]]:
     """Load exact ATM options, or the nearest cached strike within 50 points.
 
     Historical cache generation did not always retain every legal strike. A
@@ -102,21 +102,20 @@ def _options_with_fallback(market: Any, expiry: date, desired_strike: int, day: 
     strike used in each trade. It never jumps to a distant contract.
     """
     try:
-        return desired_strike, {side: market.premium(expiry, desired_strike, side, True) for side in ("CE", "PE")}
+        return desired_strike, {side: market.premium(expiry, desired_strike, side, False, underlying, end)
+                               for side in ("CE", "PE")}
     except Exception as exact_error:
-        path = market.CACHE / ("contracts_" + str(expiry) + ".json")
-        if not path.exists():
-            raise exact_error
-        contracts = json.loads(path.read_text())
+        contracts = market.contracts(underlying, expiry, False)
         strikes = sorted({int(match.group(1)[-5:]) for symbol in contracts
                           if (match := re.search(r"(\d+)(?:CE|PE)$", symbol))},
                          key=lambda value: (abs(value - desired_strike), value))
         for candidate in strikes:
-            if abs(candidate - desired_strike) > 50:
+            if abs(candidate - desired_strike) > market.info(underlying)["strike_step"]:
                 break
             try:
-                options = {side: market.premium(expiry, candidate, side, True) for side in ("CE", "PE")}
-                if all(day in bars for bars in options.values()):
+                options = {side: market.premium(expiry, candidate, side, False, underlying, end)
+                           for side in ("CE", "PE")}
+                if all(day in history for history in options.values()):
                     return candidate, options
             except Exception:
                 continue
@@ -125,8 +124,10 @@ def _options_with_fallback(market: Any, expiry: date, desired_strike: int, day: 
 
 def run_backtest(spec: StrategySpec, start_date: str, end_date: str) -> ReplayResult:
     """Run the confirmed supported strategy against cached historical data."""
-    if spec.underlying != "NIFTY":
-        raise ValueError("The first replay adapter supports NIFTY only.")
+    from strategy_lab import market
+    underlying = (spec.underlying or "").upper()
+    if underlying not in market.UNDERLYINGS:
+        raise ValueError(f"Unsupported index {underlying or '(missing)'}. Supported: {', '.join(market.UNDERLYINGS)}")
     if not spec.reference_start or not spec.reference_end or not spec.eod_time:
         raise ValueError("Reference candle and EOD time are required.")
     if spec.lots is None:
@@ -138,15 +139,20 @@ def run_backtest(spec: StrategySpec, start_date: str, end_date: str) -> ReplayRe
         max_per_day = 999
     else:
         max_per_day = spec.max_trades_per_day
-    from strategy_lab import market
-
-    spot = market.spot(True)
-    expiries = market.expiries(True)
+    spot = market.spot(False, underlying, begin, finish)
+    expiries = market.expiries(False, underlying, begin, finish)
     ref_start, ref_end, eod = _minute(spec.reference_start), _minute(spec.reference_end), _minute(spec.eod_time)
     if ref_start < 0 or ref_end <= ref_start or eod <= ref_end:
         raise ValueError("Reference and EOD times are outside the regular session or reversed.")
-    quantity_lot = 75 if begin <= date(2025, 12, 30) else 65
-    quantity = quantity_lot * spec.lots
+    if spec.quantity:
+        quantity = int(spec.quantity)
+    else:
+        lot_sizes = {
+            "NIFTY": 75 if begin <= date(2025, 12, 30) else 65,
+            "BANKNIFTY": 35 if begin <= date(2025, 12, 30) else 30,
+            "SENSEX": 20,
+        }
+        quantity = lot_sizes[underlying] * spec.lots
     trades: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
 
@@ -159,10 +165,11 @@ def run_backtest(spec: StrategySpec, start_date: str, end_date: str) -> ReplayRe
         reference = [bars[index] for index in range(ref_start, ref_end)]
         reference_high = max(row[1] for row in reference)
         reference_low = min(row[2] for row in reference)
-        strike = _strike(reference[-1][3])
+        strike_step = market.info(underlying)["strike_step"]
+        strike = int((reference[-1][3] + strike_step / 2) // strike_step) * strike_step
         try:
             expiry = next(expiry for expiry in expiries if expiry >= day)
-            strike, option_history = _options_with_fallback(market, expiry, strike, day)
+            strike, option_history = _options_with_fallback(market, underlying, expiry, strike, day, finish)
             option_bars = {side: option_history[side].get(day, {}) for side in ("CE", "PE")}
             if not all(option_bars.values()):
                 raise RuntimeError("option session candles missing")

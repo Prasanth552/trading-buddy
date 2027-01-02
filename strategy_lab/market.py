@@ -9,9 +9,34 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / 'cache'
 IST = ZoneInfo('Asia/Kolkata')
-INDEX = 'NSE:NIFTY50-INDEX'
 START, END = date(2025,12,19), date(2026,12,18)
 client = None
+
+# Index metadata is deliberately centralized so the replay engine never
+# silently assumes NIFTY rules for another underlying.  Lot sizes are the
+# exchange contract sizes used by the current historical window; callers may
+# override them with an explicit quantity in the strategy specification.
+UNDERLYINGS = {
+    'NIFTY': {'spot': 'NSE:NIFTY50-INDEX', 'strike_step': 50},
+    'BANKNIFTY': {'spot': 'NSE:NIFTYBANK-INDEX', 'strike_step': 100},
+    'SENSEX': {'spot': 'BSE:SENSEX-INDEX', 'strike_step': 100},
+}
+INDEX = UNDERLYINGS['NIFTY']['spot']  # backwards-compatible default for period()
+
+
+def info(underlying: str) -> dict:
+    try:
+        return UNDERLYINGS[underlying.upper()]
+    except KeyError as exc:
+        raise ValueError(f'Unsupported index {underlying}. Supported: {", ".join(UNDERLYINGS)}') from exc
+
+
+def _key(prefix: str, underlying: str, start: date | None = None, end: date | None = None) -> str:
+    # Preserve the existing NIFTY cache names so already-downloaded data keeps
+    # working without a migration; other underlyings are namespaced.
+    if underlying == 'NIFTY':
+        return f'{prefix}_{start}_{end}' if start is not None else f'{prefix}_{end}'
+    return f'{prefix}_{underlying}_{start}_{end}' if start is not None else f'{prefix}_{underlying}_{end}'
 
 
 def request(key, method, params, fields, offline):
@@ -23,6 +48,8 @@ def request(key, method, params, fields, offline):
     global client
     if client is None:
         from fyers_apiv3 import fyersModel
+        if not os.environ.get('FYERS_CLIENT_ID') or not os.environ.get('FYERS_ACCESS_TOKEN'):
+            raise RuntimeError('Missing FYERS_CLIENT_ID/FYERS_ACCESS_TOKEN for dynamic historical download.')
         CACHE.mkdir(exist_ok=True)
         client = fyersModel.FyersModel(client_id=os.environ['FYERS_CLIENT_ID'],
             token=os.environ['FYERS_ACCESS_TOKEN'], is_async=False, log_path=str(CACHE)+'/')
@@ -57,39 +84,47 @@ def bars(rows):
     return days
 
 
-def spot(offline):
+def spot(offline, underlying='NIFTY', start=START, end=END):
+    symbol = info(underlying)['spot']
     days = {}
-    start = START
-    while start <= END:
-        end = min(END,start+timedelta(days=89))
-        rows = request(f'spot_{start}_{end}','history',dict(period(start,end),resolution='1'),'candles',offline)
+    cursor = start
+    while cursor <= end:
+        chunk_end = min(end, cursor + timedelta(days=89))
+        rows = request(_key('spot', underlying, cursor, chunk_end), 'history',
+                       dict(period(cursor, chunk_end, symbol), resolution='1'), 'candles', offline)
         days.update(bars(rows))
-        start = end+timedelta(days=1)
-    return {d:days[d] for d in sorted(days) if START<=d<=END and d!=date(2026,11,8)}
+        cursor = chunk_end + timedelta(days=1)
+    return {d: days[d] for d in sorted(days) if start <= d <= end and d != date(2026,11,8)}
 
 
-def expiries(offline):
-    values = request('expiries_'+str(END),'expiry_dates',period(START,END),'data.expiry_dates.options',offline)
+def expiries(offline, underlying='NIFTY', start=START, end=END):
+    values = request(_key('expiries', underlying, end=end), 'expiry_dates',
+                     period(start, end, info(underlying)['spot']), 'data.expiry_dates.options', offline)
     return sorted(date.fromisoformat(v) for v in values)
 
 
-def premium(expiry,strike,side,offline):
-    active = expiry > END and datetime.now(IST).date() <= expiry
-    if expiry == date(2026,12,22) and (CACHE / f'NSE_NIFTY26D22{strike}{side}.json').exists():
+def contracts(underlying, expiry, offline):
+    symbol = info(underlying)['spot']
+    return request(_key('contracts', underlying, end=expiry), 'history_underlying_symbols',
+                   dict(symbol=symbol, expiry_date=str(expiry)), 'data.contracts.options', offline)
+
+
+def premium(expiry, strike, side, offline, underlying='NIFTY', end=END):
+    active = expiry > end and datetime.now(IST).date() <= expiry
+    if underlying == 'NIFTY' and expiry == date(2026,12,22) and (CACHE / f'NSE_NIFTY26D22{strike}{side}.json').exists():
         active = True
     if active:
         # Dec 22 weekly prefix verified against the Dec 18 FYERS master.
-        if expiry != date(2026,12,22):
+        if underlying != 'NIFTY' or expiry != date(2026,12,22):
             raise ValueError(expiry)
         symbol = f'NSE:NIFTY26D22{strike}{side}'
     else:
-        contracts = request('contracts_'+str(expiry),'history_underlying_symbols',
-            dict(symbol=INDEX,expiry_date=str(expiry)),'data.contracts.options',offline)
-        matches = [s for s in contracts if s.endswith(str(strike)+side)]
+        available = contracts(underlying, expiry, offline)
+        matches = [s for s in available if s.endswith(str(strike)+side)]
         if len(matches)!=1:
             raise ValueError((expiry,strike,side,matches))
         symbol = matches[0]
-    params = dict(period(expiry-timedelta(days=9),min(END,expiry),symbol),resolution='1')
+    params = dict(period(expiry-timedelta(days=9), min(end, expiry), symbol), resolution='1')
     rows = request(symbol.replace(':','_'),'history' if active else 'fno_historical_data',params,'candles',offline)
     return bars(rows)
 
